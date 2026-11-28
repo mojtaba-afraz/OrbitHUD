@@ -646,4 +646,68 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertEqual(GlobalHotkeyPreset.commandShiftP.keyName, .p)
         XCTAssertEqual(GlobalHotkeyPreset.commandShiftP.modifiers, [.command, .shift])
     }
+
+    // MARK: - QuotaBurnRateTracker (#6)
+
+    func testBurnRateRollingWindowResetAndDepletionPrediction() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("orbithud-burnrate-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let historyURL = tempDir.appendingPathComponent("quota_history.json")
+        let tracker = QuotaBurnRateTracker(historyFileURL: historyURL, loadExisting: false)
+
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        let reset1 = t0.addingTimeInterval(4 * 3600) // resets in 4h from t0
+
+        func makeGroups(frac: Double, reset: Date) -> [QuotaGroup] {
+            [
+                QuotaGroup(
+                    id: "antigravity::gemini",
+                    providerId: "antigravity",
+                    displayName: "Gemini Models",
+                    buckets: [
+                        QuotaBucket(id: "gemini-5h", displayName: "5h", window: "5h", remainingFraction: frac, resetTime: reset)
+                    ]
+                )
+            ]
+        }
+
+        // Sample 1: 80% at t0
+        tracker.record(groups: makeGroups(frac: 0.80, reset: reset1), now: t0)
+        // Sample 2: 60% at t0 + 30 min -> burn rate = 40%/hr; remaining 60% -> TTD = 1.5h (before 3.5h reset!)
+        let t1 = t0.addingTimeInterval(1800)
+        let g1 = makeGroups(frac: 0.60, reset: reset1)
+        tracker.record(groups: g1, now: t1)
+
+        let insights1 = tracker.computeInsights(for: g1, now: t1)
+        XCTAssertEqual(insights1.count, 1)
+        XCTAssertEqual(insights1[0].burnRatePercentPerHour, 40.0, accuracy: 0.2)
+        XCTAssertEqual(insights1[0].estimatedDepletionSeconds ?? 0, 5400, accuracy: 15)
+        XCTAssertTrue(insights1[0].willDepleteBeforeReset)
+        XCTAssertFalse(insights1[0].isEstimatedFromWindowAverage)
+        XCTAssertEqual(insights1[0].formattedBurnRate, "40%/hr")
+        XCTAssertEqual(insights1[0].formattedRunway(relativeTo: t1), "~1h 30m left")
+
+        // Reset cycle jump (back to 100% with new reset time) clears old samples -> Idle
+        let t2 = t0.addingTimeInterval(3600)
+        let reset2 = t2.addingTimeInterval(5 * 3600)
+        let gReset = makeGroups(frac: 1.0, reset: reset2)
+        tracker.record(groups: gReset, now: t2)
+        let insightsReset = tracker.computeInsights(for: gReset, now: t2)
+        XCTAssertEqual(insightsReset[0].burnRatePercentPerHour, 0.0, accuracy: 0.01)
+        XCTAssertEqual(insightsReset[0].formattedBurnRate, "Idle")
+        XCTAssertFalse(insightsReset[0].willDepleteBeforeReset)
+
+        // Fresh launch fallback (no prior samples): 2h into 5h window with 70% remaining -> 30% / 2h = 15%/hr -> TTD = 4.67h > 3h reset => Safe
+        let freshTracker = QuotaBurnRateTracker(historyFileURL: nil, loadExisting: false)
+        let freshNow = Date(timeIntervalSince1970: 1_760_100_000)
+        let freshGroups = makeGroups(frac: 0.70, reset: freshNow.addingTimeInterval(3 * 3600))
+        let freshInsights = freshTracker.computeInsights(for: freshGroups, now: freshNow)
+        XCTAssertEqual(freshInsights[0].burnRatePercentPerHour, 15.0, accuracy: 0.2)
+        XCTAssertTrue(freshInsights[0].isEstimatedFromWindowAverage)
+        XCTAssertFalse(freshInsights[0].willDepleteBeforeReset)
+        XCTAssertEqual(freshInsights[0].formattedRunway(relativeTo: freshNow), "Safe until reset")
+    }
 }

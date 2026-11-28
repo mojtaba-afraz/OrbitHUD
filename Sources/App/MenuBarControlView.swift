@@ -52,6 +52,10 @@ struct MenuBarControlView: View {
             }
             QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "menubar")
 
+            if viewModel.isAnalyticsDrawerOpen {
+                AnalyticsDrawerView(viewModel: viewModel, cardNamespace: "menubar")
+            }
+
             Divider().overlay(Color.white.opacity(0.12))
 
             // Multi-Provider Mode (Opt-in)
@@ -284,9 +288,23 @@ struct MenuBarControlView: View {
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Today: \(TokenFormatter.format(viewModel.snapshot.tokenUsage.todayTotalTokens)) tokens")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            viewModel.isAnalyticsDrawerOpen.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chart.bar.xaxis")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Today: \(TokenFormatter.format(viewModel.snapshot.tokenUsage.todayTotalTokens)) tokens")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            Image(systemName: viewModel.isAnalyticsDrawerOpen ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
                         .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Burn Rate & 7-Day Token Analytics Drawer")
 
                     HStack(spacing: 6) {
                         Text("v\(viewModel.currentAppVersion)")

@@ -3,6 +3,7 @@
 const modeBtn = document.getElementById("mode-btn");
 const modeBtnText = document.getElementById("mode-btn-text");
 const modeBadge = document.getElementById("mode-badge");
+const analyticsBtn = document.getElementById("analytics-btn");
 const layoutBtn = document.getElementById("layout-btn");
 const refreshBtn = document.getElementById("refresh-btn");
 const menuBtn = document.getElementById("menu-btn");
@@ -10,6 +11,7 @@ const quitBtn = document.getElementById("quit-btn");
 const providerTabsEl = document.getElementById("provider-tabs");
 const updateBanner = document.getElementById("update-banner");
 const bentoContainer = document.getElementById("bento-container");
+const analyticsDrawerEl = document.getElementById("analytics-drawer");
 const widgetCard = document.getElementById("widget-card");
 let latestUpdateState = null;
 let latestProviderMeta = {
@@ -571,6 +573,140 @@ function renderWidget(
   syncBentoHeightIfNeeded(isCompact);
 }
 
+function formatTokensShort(count) {
+  const n = Number(count) || 0;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function renderAnalyticsDrawer(analytics, isOpen, isCompact, visibleGroupIds) {
+  if (!analyticsDrawerEl) return;
+  if (analyticsBtn) {
+    analyticsBtn.classList.toggle("active", Boolean(isOpen));
+  }
+  if (!isOpen || isCompact) {
+    analyticsDrawerEl.classList.add("hidden");
+    analyticsDrawerEl.innerHTML = "";
+    return;
+  }
+
+  analyticsDrawerEl.classList.remove("hidden");
+  const burnRates = (analytics?.burnRates || [])
+    .filter((b) => !visibleGroupIds || visibleGroupIds.size === 0 || visibleGroupIds.has(b.groupId))
+    .slice(0, 3);
+  const tokenUsage = analytics?.tokenUsage || {};
+  const dailyBuckets = Array.isArray(tokenUsage.dailyBuckets) ? tokenUsage.dailyBuckets : [];
+  const maxDaily = Math.max(...dailyBuckets.map((d) => d.totalTokens || 0), 1);
+  const topModels = (Array.isArray(tokenUsage.modelBreakdowns) ? tokenUsage.modelBreakdowns : []).slice(0, 3);
+  const maxModel = Math.max(topModels[0]?.totalTokens || 0, 1);
+
+  const burnHtml =
+    burnRates.length > 0
+      ? burnRates
+          .map((item) => {
+            const tag = shortWindowPrefix({ window: item.window });
+            const label = tag ? `${item.groupName} ${tag}` : item.groupName;
+            const runwayClass =
+              item.remainingPercentage <= 0
+                ? "runway-critical"
+                : item.willDepleteBeforeReset
+                ? "runway-warn"
+                : item.burnRatePercentPerHour >= 0.1
+                ? "runway-safe"
+                : "runway-idle";
+            return `
+              <div class="burn-row">
+                <span class="burn-label" title="${label}">${label}</span>
+                <span class="burn-right">
+                  <span class="burn-rate">${item.formattedBurnRate || "Idle"}</span>
+                  <span class="burn-sep">·</span>
+                  <span class="burn-runway ${runwayClass}">${item.formattedRunway || "Idle"}</span>
+                </span>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="analytics-empty">Collecting usage velocity samples...</div>`;
+
+  const barsHtml =
+    dailyBuckets.length > 0
+      ? `
+        <div class="token-bars">
+          ${dailyBuckets
+            .map((d, idx) => {
+              const isToday = idx === dailyBuckets.length - 1;
+              const hPct =
+                (d.totalTokens || 0) > 0
+                  ? Math.max(Math.round(((d.totalTokens || 0) / maxDaily) * 100), 12)
+                  : 8;
+              return `
+                <div class="token-bar-col" title="${d.id}: ${formatTokensShort(d.totalTokens)} tokens">
+                  <div class="token-bar-track">
+                    <div class="token-bar-fill ${isToday ? "today" : ""}" style="height:${hPct}%"></div>
+                  </div>
+                  <span class="token-bar-day ${isToday ? "today" : ""}">${(d.dayLabel || "").slice(0, 2)}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+  const modelsHtml =
+    topModels.length > 0
+      ? `
+        <div class="analytics-divider"></div>
+        <div class="analytics-section">
+          <div class="analytics-head"><span>Top Models (7d)</span></div>
+          ${topModels
+            .map((m) => {
+              const pct = Math.max(Math.round(((m.totalTokens || 0) / maxModel) * 100), 5);
+              return `
+                <div class="model-bar-item">
+                  <div class="model-bar-top">
+                    <span class="model-bar-name">${m.modelName}</span>
+                    <span class="model-bar-val">${formatTokensShort(m.totalTokens)}</span>
+                  </div>
+                  <div class="model-bar-track">
+                    <div class="model-bar-fill" style="width:${pct}%"></div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+  analyticsDrawerEl.innerHTML = `
+    <div class="bento-card analytics-card">
+      <div class="analytics-section">
+        <div class="analytics-head">
+          <span>🔥 Burn Rate &amp; Runway</span>
+          <span class="analytics-meta">Live</span>
+        </div>
+        ${burnHtml}
+      </div>
+      <div class="analytics-divider"></div>
+      <div class="analytics-section">
+        <div class="analytics-head">
+          <span>📊 7-Day Tokens</span>
+          <span class="analytics-meta">Today ${formatTokensShort(tokenUsage.todayTotalTokens)} · 7d ${formatTokensShort(tokenUsage.sevenDayTotalTokens)}</span>
+        </div>
+        ${barsHtml}
+        <div class="token-micro-row">
+          <span class="token-micro-pill">In <b>${formatTokensShort(tokenUsage.todayInputTokens)}</b></span>
+          <span class="token-micro-pill">Out <b>${formatTokensShort(tokenUsage.todayOutputTokens)}</b></span>
+          <span class="token-micro-pill">Cache <b>${formatTokensShort(tokenUsage.todayCacheReadTokens)}</b></span>
+        </div>
+      </div>
+      ${modelsHtml}
+    </div>
+  `;
+}
+
 window.antigravityWidget.onStateUpdate((state) => {
   const isFloating = state.mode === "floating";
   modeBadge.textContent = isFloating ? "Float" : "Desktop";
@@ -588,12 +724,37 @@ window.antigravityWidget.onStateUpdate((state) => {
     state.enabledProviders || ["antigravity"],
     state.activeProviderFilter || "all"
   );
+  const hiddenSet = new Set(state.hiddenGroupIds || []);
+  const enabledSet = new Set(state.enabledProviders || ["antigravity"]);
+  const filter = state.activeProviderFilter || "all";
+  const visibleGroupIds = new Set(
+    (state.quotaData?.groups || [])
+      .filter((g) => {
+        const pid = g.providerId || "antigravity";
+        return enabledSet.has(pid) && !hiddenSet.has(g.id) && (filter === "all" || pid === filter);
+      })
+      .map((g) => g.id)
+  );
+  renderAnalyticsDrawer(
+    state.analytics || null,
+    Boolean(state.analyticsDrawerOpen),
+    Boolean(state.compact),
+    visibleGroupIds
+  );
+  syncBentoHeightIfNeeded(Boolean(state.compact));
 });
 
 modeBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   window.antigravityWidget.toggleMode();
 });
+
+if (analyticsBtn) {
+  analyticsBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    window.antigravityWidget.toggleAnalytics();
+  });
+}
 
 layoutBtn.addEventListener("click", (e) => {
   e.stopPropagation();

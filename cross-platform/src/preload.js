@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("antigravityWidget", {
   },
   toggleMode: () => ipcRenderer.invoke("widget:toggle-mode"),
   toggleCompact: () => ipcRenderer.invoke("widget:toggle-compact"),
+  toggleAnalytics: () => ipcRenderer.invoke("widget:toggle-analytics"),
   toggleProvider: (providerId) =>
     ipcRenderer.invoke("widget:toggle-provider", providerId),
   setProviderFilter: (filterId) =>

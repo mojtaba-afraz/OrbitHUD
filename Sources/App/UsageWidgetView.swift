@@ -193,15 +193,18 @@ enum UsageWidgetLayout {
 
         let tabsExtra: CGFloat = viewModel.enabledProviders.count > 1 ? 32 : 0
         let updateBannerExtra: CGFloat = viewModel.isUpdateBannerVisible ? 46 : 0
+        let analyticsExtra: CGFloat = viewModel.isAnalyticsDrawerOpen
+            ? (viewModel.snapshot.tokenUsage.modelBreakdowns.isEmpty ? 186 : 254)
+            : 0
         let visibleGroups = viewModel.visibleQuotaGroups
         let statusCards = viewModel.visibleStatusCards
 
         if visibleGroups.isEmpty && statusCards.isEmpty {
-            return CGSize(width: 356, height: 112 + tabsExtra + updateBannerExtra)
+            return CGSize(width: 356, height: min(112 + tabsExtra + updateBannerExtra + analyticsExtra, 640))
         }
 
         // Outer vertical padding (26) + header (22) + spacing (9)
-        var height: CGFloat = 57 + tabsExtra + updateBannerExtra
+        var height: CGFloat = 57 + tabsExtra + updateBannerExtra + analyticsExtra
         for (idx, group) in visibleGroups.enumerated() {
             height += group.buckets.count >= 2 ? 78 : 70
             if idx > 0 { height += 9 }
@@ -210,7 +213,7 @@ enum UsageWidgetLayout {
             if !visibleGroups.isEmpty || idx > 0 { height += 9 }
             height += 40
         }
-        return CGSize(width: 356, height: min(max(height, 112), 620))
+        return CGSize(width: 356, height: min(max(height, 112), 640))
     }
 }
 
@@ -691,7 +694,14 @@ struct UsageWidgetView: View {
                     if viewModel.enabledProviders.count > 1 {
                         ProviderFilterBarView(viewModel: viewModel)
                     }
-                    QuotaBentoContentListView(viewModel: viewModel, cardNamespace: windowRole.rawValue)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 9) {
+                            QuotaBentoContentListView(viewModel: viewModel, cardNamespace: windowRole.rawValue)
+                            if viewModel.isAnalyticsDrawerOpen {
+                                AnalyticsDrawerView(viewModel: viewModel, cardNamespace: windowRole.rawValue)
+                            }
+                        }
+                    }
                 }
                 .padding(13)
             }
@@ -755,6 +765,16 @@ struct UsageWidgetView: View {
                     systemName: isFloatingWindow ? "macwindow" : "pip.fill"
                 ) {
                     viewModel.setSingleMode(isFloatingWindow ? .desktopPinned : .floatingHUD)
+                }
+
+                glassIconButton(
+                    systemName: "chart.bar.xaxis",
+                    isActive: viewModel.isAnalyticsDrawerOpen,
+                    help: viewModel.isAnalyticsDrawerOpen ? "Hide Burn Rate & 7-Day Analytics" : "Show Burn Rate & 7-Day Analytics"
+                ) {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        viewModel.isAnalyticsDrawerOpen.toggle()
+                    }
                 }
 
                 glassIconButton(

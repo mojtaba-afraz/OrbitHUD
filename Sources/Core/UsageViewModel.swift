@@ -72,6 +72,13 @@ public final class UsageViewModel: ObservableObject {
         }
     }
     @Published public var hotkeyStatuses: [GlobalHotkeyAction: GlobalHotkeyStatus] = [:]
+    @Published public var isAnalyticsDrawerOpen: Bool {
+        didSet {
+            UserDefaults.standard.set(isAnalyticsDrawerOpen, forKey: "isAnalyticsDrawerOpen_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    @Published public var burnRateInsights: [BucketBurnRateInsight] = []
     @Published public var hiddenGroupIds: Set<String> {
         didSet {
             UserDefaults.standard.set(Array(hiddenGroupIds), forKey: "hiddenGroupIds_v1")
@@ -199,6 +206,11 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
+    public var visibleBurnRateInsights: [BucketBurnRateInsight] {
+        let visibleGroupIds = Set(visibleQuotaGroups.map(\.id))
+        return burnRateInsights.filter { visibleGroupIds.contains($0.groupId) }
+    }
+
     public var visibleStatusCards: [ProviderStatusInfo] {
         orderedEnabledProviders.compactMap { pid in
             if activeProviderFilter != "all" && pid.rawValue != activeProviderFilter {
@@ -285,6 +297,7 @@ public final class UsageViewModel: ObservableObject {
     private let codexFetcher = CodexQuotaFetcher()
     private let transcriptAggregator = TranscriptUsageAggregator()
     private let alertEvaluator = QuotaAlertEvaluator()
+    private let burnRateTracker = QuotaBurnRateTracker()
     private var refreshTimer: Timer?
     private var updateCheckTimer: Timer?
     private var initialUpdateCheckWorkItem: DispatchWorkItem?
@@ -320,6 +333,7 @@ public final class UsageViewModel: ObservableObject {
             UserDefaults.standard.string(forKey: GlobalHotkeyAction.toggleCompactLayout.userDefaultsKey),
             for: .toggleCompactLayout
         )
+        self.isAnalyticsDrawerOpen = UserDefaults.standard.bool(forKey: "isAnalyticsDrawerOpen_v1")
         let savedHidden = UserDefaults.standard.stringArray(forKey: "hiddenGroupIds_v1") ?? []
         self.hiddenGroupIds = Set(savedHidden)
         let savedProvidersRaw = UserDefaults.standard.stringArray(forKey: "enabledProviders_v1") ?? [QuotaProviderID.antigravity.rawValue]
@@ -710,6 +724,9 @@ public final class UsageViewModel: ObservableObject {
         )
         self.snapshot = newSnapshot
         SharedSnapshotStorage.save(newSnapshot)
+
+        burnRateTracker.record(groups: mergedGroups, now: now)
+        self.burnRateInsights = burnRateTracker.computeInsights(for: mergedGroups, now: now)
 
         let alertableGroups = mergedGroups.filter { group in
             guard !hiddenGroupIds.contains(group.id) else { return false }

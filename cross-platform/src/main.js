@@ -44,9 +44,13 @@ const {
   getHotkeyMeta,
   registerGlobalHotkeys,
 } = require("./hotkeys");
+const { QuotaBurnRateTracker } = require("./burnRate");
+const { TranscriptUsageAggregator } = require("./tokenAnalytics");
 
 const providerManager = new ProviderManager();
 const quotaAlertEvaluator = new QuotaAlertEvaluator();
+const burnRateTracker = new QuotaBurnRateTracker();
+const transcriptAggregator = new TranscriptUsageAggregator();
 
 let widgetWindow = null;
 let tray = null;
@@ -97,6 +101,7 @@ const DEFAULT_STATE = {
   primaryQuotaSelection: AUTO_LOWEST_SELECTION,
   hotkeyToggleVisibility: DEFAULT_HOTKEYS.toggleVisibility,
   hotkeyToggleCompact: DEFAULT_HOTKEYS.toggleCompactLayout,
+  analyticsDrawerOpen: false,
   alertsEnabled: false,
   lowQuotaThreshold: 20,
   notifyOnReset: true,
@@ -105,6 +110,21 @@ const DEFAULT_STATE = {
 
 let state = loadState();
 let measuredBentoHeight = null;
+let latestAnalytics = {
+  burnRates: [],
+  tokenUsage: {
+    todayInputTokens: 0,
+    todayOutputTokens: 0,
+    todayCacheReadTokens: 0,
+    todayTotalTokens: 0,
+    todayStepCount: 0,
+    sevenDayTotalTokens: 0,
+    activeModelName: null,
+    dailyBuckets: [],
+    modelBreakdowns: [],
+    scannedConversationsCount: 0,
+  },
+};
 
 function loadState() {
   try {
@@ -140,6 +160,7 @@ function loadState() {
       "toggleCompactLayout",
       merged.hotkeyToggleCompact
     );
+    merged.analyticsDrawerOpen = Boolean(merged.analyticsDrawerOpen);
     merged.alertsEnabled = Boolean(merged.alertsEnabled);
     merged.lowQuotaThreshold = THRESHOLD_PRESETS.includes(merged.lowQuotaThreshold)
       ? merged.lowQuotaThreshold
@@ -261,13 +282,14 @@ function computeEstimatedBentoHeight() {
   const visibleGroups = getVisibleGroups();
   const bannerExtra = hasVisibleUpdateBanner() ? 42 : 0;
   const tabsExtra = (state.enabledProviders || []).length > 1 ? 30 : 0;
+  const analyticsExtra = state.analyticsDrawerOpen ? 210 : 0;
 
   if (allGroups.length === 0 || visibleGroups.length === 0) {
-    return 108 + bannerExtra + tabsExtra;
+    return Math.min(108 + bannerExtra + tabsExtra + analyticsExtra, 640);
   }
 
   // Outer card padding (28) + header (22) + gap (10)
-  let h = 60 + bannerExtra + tabsExtra;
+  let h = 60 + bannerExtra + tabsExtra + analyticsExtra;
   visibleGroups.forEach((group, idx) => {
     const isDual = Array.isArray(group.buckets) && group.buckets.length >= 2;
     h += isDual ? 80 : 72;
@@ -511,6 +533,8 @@ function sendStateToRenderer() {
     activeProviderFilter: state.activeProviderFilter,
     providerMeta: PROVIDER_META,
     hiddenGroupIds: state.hiddenGroupIds,
+    analyticsDrawerOpen: Boolean(state.analyticsDrawerOpen),
+    analytics: latestAnalytics,
     quotaData: state.lastQuotaData,
     appVersion: app.getVersion(),
     update: {
@@ -804,6 +828,14 @@ async function refreshQuota(force = false) {
 
         state.lastQuotaData = merged;
 
+        // Record burn-rate history & update 7-day token usage analytics
+        const nowMs = Date.now();
+        burnRateTracker.record(merged.groups || [], nowMs);
+        latestAnalytics = {
+          burnRates: burnRateTracker.computeInsights(merged.groups || [], nowMs),
+          tokenUsage: transcriptAggregator.collectUsageSummary(nowMs),
+        };
+
         // Evaluate Smart Quota Alerts for all enabled & non-hidden models
         const hiddenSetForAlerts = new Set(state.hiddenGroupIds || []);
         const alertableGroups = (merged.groups || []).filter((g) => {
@@ -1071,6 +1103,21 @@ function buildControlMenuTemplate() {
       },
     },
     {
+      label: "Burn Rate & 7-Day Analytics Drawer",
+      type: "checkbox",
+      checked: Boolean(state.analyticsDrawerOpen),
+      click: () => {
+        state.analyticsDrawerOpen = !state.analyticsDrawerOpen;
+        if (state.analyticsDrawerOpen && state.compact) {
+          state.compact = false;
+        }
+        measuredBentoHeight = null;
+        saveState();
+        applyWindowMode();
+        sendStateToRenderer();
+      },
+    },
+    {
       label: "Lock Widget Position",
       type: "checkbox",
       checked: state.locked,
@@ -1233,6 +1280,15 @@ ipcMain.handle("widget:toggle-mode", () => {
 
 ipcMain.handle("widget:toggle-compact", () => {
   state.compact = !state.compact;
+  measuredBentoHeight = null;
+  saveState();
+  applyWindowMode();
+  sendStateToRenderer();
+  return state;
+});
+
+ipcMain.handle("widget:toggle-analytics", () => {
+  state.analyticsDrawerOpen = !state.analyticsDrawerOpen;
   measuredBentoHeight = null;
   saveState();
   applyWindowMode();
