@@ -9,9 +9,13 @@ import AntigravityUsageCore
 struct UpdateBannerView: View {
     @ObservedObject var viewModel: UsageViewModel
 
-    private let accentEmerald = Color(red: 0.24, green: 0.86, blue: 0.58)
-    private let accentCyan = Color(red: 0.13, green: 0.83, blue: 0.93)
-    private let accentAmber = Color(red: 0.98, green: 0.72, blue: 0.22)
+    private var palette: ThemePalette {
+        ThemePalette.forTheme(viewModel.resolvedTheme)
+    }
+
+    private var accentEmerald: Color { palette.semanticHealthy }
+    private var accentCyan: Color { palette.accentCyan }
+    private var accentAmber: Color { palette.semanticWarning }
 
     var body: some View {
         if viewModel.isUpdateBannerVisible {
@@ -25,7 +29,7 @@ struct UpdateBannerView: View {
                                 LinearGradient(
                                     colors: [
                                         accentColor.opacity(0.16),
-                                        Color.white.opacity(0.06)
+                                        palette.cardFill
                                     ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
@@ -56,7 +60,7 @@ struct UpdateBannerView: View {
 
                 Text("Update v\(info.latestVersion) available")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white)
+                    .foregroundColor(palette.primaryText)
                     .lineLimit(1)
 
                 Spacer()
@@ -66,7 +70,7 @@ struct UpdateBannerView: View {
                 } label: {
                     Text("Update")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(.black.opacity(0.92))
+                        .foregroundColor(.white)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3.5)
                         .background(
@@ -90,7 +94,7 @@ struct UpdateBannerView: View {
                 HStack {
                     Text("Downloading v\(version)...")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(.white)
+                        .foregroundColor(palette.primaryText)
                         .lineLimit(1)
                     Spacer()
                     Text("\(min(max(progress, 0), 100))%")
@@ -101,7 +105,7 @@ struct UpdateBannerView: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.white.opacity(0.12))
+                            .fill(palette.trackFill)
                             .frame(height: 4)
                         Capsule()
                             .fill(
@@ -126,7 +130,7 @@ struct UpdateBannerView: View {
                     .controlSize(.mini)
                 Text("Verifying SHA256 for v\(version)...")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.92))
+                    .foregroundColor(palette.primaryText)
                     .lineLimit(1)
                 Spacer()
             }
@@ -137,7 +141,7 @@ struct UpdateBannerView: View {
                     .controlSize(.mini)
                 Text("Installing v\(version) & relaunching...")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.92))
+                    .foregroundColor(palette.primaryText)
                     .lineLimit(1)
                 Spacer()
             }
@@ -150,7 +154,7 @@ struct UpdateBannerView: View {
 
                 Text(message)
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundColor(.white.opacity(0.88))
+                    .foregroundColor(palette.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -178,9 +182,9 @@ struct UpdateBannerView: View {
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundColor(.white.opacity(0.65))
+                .foregroundColor(palette.secondaryText)
                 .frame(width: 18, height: 18)
-                .background(Circle().fill(Color.white.opacity(0.10)))
+                .background(Circle().fill(palette.controlFill))
         }
         .buttonStyle(.plain)
         .help("Dismiss")

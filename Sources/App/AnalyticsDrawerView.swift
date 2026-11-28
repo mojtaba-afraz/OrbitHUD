@@ -9,6 +9,10 @@ struct AnalyticsDrawerView: View {
     @ObservedObject var viewModel: UsageViewModel
     let cardNamespace: String
 
+    private var palette: ThemePalette {
+        ThemePalette.forTheme(viewModel.resolvedTheme)
+    }
+
     private static let weekdayFormatter: DateFormatter = {
         let df = DateFormatter()
         df.dateFormat = "E"
@@ -29,51 +33,51 @@ struct AnalyticsDrawerView: View {
                     HStack {
                         Image(systemName: "flame.fill")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(Color(red: 0.98, green: 0.72, blue: 0.22))
+                            .foregroundColor(palette.semanticWarning)
                         Text("Burn Rate & Runway")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundColor(.white.opacity(0.92))
+                            .foregroundColor(palette.primaryText)
                         Spacer()
                         Text("Live")
                             .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundColor(Color.white.opacity(0.45))
+                            .foregroundColor(palette.mutedText)
                     }
 
                     if insights.isEmpty {
                         Text("Collecting usage velocity samples...")
                             .font(.system(size: 10, design: .rounded))
-                            .foregroundColor(Color.white.opacity(0.55))
+                            .foregroundColor(palette.mutedText)
                     } else {
                         ForEach(insights) { item in
                             let tag = PrimaryQuotaResolver.shortWindowTag(for: item.window)
                             let runwayColor: Color = {
                                 if item.remainingPercentage <= 0 {
-                                    return Color(red: 1.0, green: 0.32, blue: 0.32)
+                                    return palette.semanticCritical
                                 }
                                 if item.willDepleteBeforeReset {
-                                    return Color(red: 0.98, green: 0.72, blue: 0.22)
+                                    return palette.semanticWarning
                                 }
                                 if item.burnRatePercentPerHour >= 0.1 {
-                                    return Color(red: 0.24, green: 0.86, blue: 0.58)
+                                    return palette.semanticHealthy
                                 }
-                                return Color.white.opacity(0.52)
+                                return palette.mutedText
                             }()
 
                             HStack(spacing: 6) {
                                 Text(tag.isEmpty ? item.groupName : "\(item.groupName) \(tag)")
                                     .font(.system(size: 10, weight: .medium, design: .rounded))
-                                    .foregroundColor(Color.white.opacity(0.84))
+                                    .foregroundColor(palette.secondaryText)
                                     .lineLimit(1)
 
                                 Spacer()
 
                                 Text(item.formattedBurnRate)
                                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(Color.white.opacity(0.66))
+                                    .foregroundColor(palette.mutedText)
 
                                 Text("·")
                                     .font(.system(size: 9.5))
-                                    .foregroundColor(Color.white.opacity(0.35))
+                                    .foregroundColor(palette.mutedText)
 
                                 Text(item.formattedRunway(relativeTo: viewModel.snapshot.timestamp))
                                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -85,21 +89,21 @@ struct AnalyticsDrawerView: View {
                     }
                 }
 
-                Divider().overlay(Color.white.opacity(0.10))
+                Divider().overlay(palette.divider)
 
                 // 2. 7-Day Token Activity Chart
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline) {
                         Image(systemName: "chart.bar.fill")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(Color(red: 0.22, green: 0.74, blue: 0.97))
+                            .foregroundColor(palette.accentCyan)
                         Text("7-Day Tokens")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundColor(.white.opacity(0.92))
+                            .foregroundColor(palette.primaryText)
                         Spacer()
                         Text("Today \(TokenFormatter.format(tokenUsage.todayTotalTokens)) · 7d \(TokenFormatter.format(tokenUsage.sevenDayTotalTokens))")
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(Color.white.opacity(0.68))
+                            .foregroundColor(palette.secondaryText)
                     }
 
                     if !tokenUsage.dailyBuckets.isEmpty {
@@ -112,24 +116,21 @@ struct AnalyticsDrawerView: View {
                                 VStack(spacing: 3) {
                                     ZStack(alignment: .bottom) {
                                         RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                            .fill(Color.white.opacity(0.07))
+                                            .fill(palette.trackFill)
                                             .frame(height: 36)
 
                                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                                             .fill(
                                                 isToday
                                                     ? LinearGradient(
-                                                        colors: [
-                                                            Color(red: 0.24, green: 0.86, blue: 0.58),
-                                                            Color(red: 0.22, green: 0.74, blue: 0.97)
-                                                        ],
+                                                        colors: [palette.semanticHealthy, palette.accentCyan],
                                                         startPoint: .bottom,
                                                         endPoint: .top
                                                     )
                                                     : LinearGradient(
                                                         colors: [
-                                                            Color.white.opacity(day.totalTokens > 0 ? 0.34 : 0.10),
-                                                            Color.white.opacity(day.totalTokens > 0 ? 0.52 : 0.14)
+                                                            palette.secondaryText.opacity(day.totalTokens > 0 ? 0.35 : 0.12),
+                                                            palette.secondaryText.opacity(day.totalTokens > 0 ? 0.58 : 0.18)
                                                         ],
                                                         startPoint: .bottom,
                                                         endPoint: .top
@@ -140,7 +141,7 @@ struct AnalyticsDrawerView: View {
 
                                     Text(String(Self.weekdayFormatter.string(from: day.date).prefix(2)))
                                         .font(.system(size: 8.5, weight: isToday ? .bold : .medium, design: .rounded))
-                                        .foregroundColor(isToday ? .white : Color.white.opacity(0.48))
+                                        .foregroundColor(isToday ? palette.primaryText : palette.mutedText)
                                 }
                                 .frame(maxWidth: .infinity)
                                 .help("\(day.id): \(TokenFormatter.format(day.totalTokens)) tokens")
@@ -158,12 +159,12 @@ struct AnalyticsDrawerView: View {
 
                 // 3. Top Models (7d)
                 if !topModels.isEmpty {
-                    Divider().overlay(Color.white.opacity(0.10))
+                    Divider().overlay(palette.divider)
 
                     VStack(alignment: .leading, spacing: 4.5) {
                         Text("Top Models (7d)")
                             .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundColor(Color.white.opacity(0.76))
+                            .foregroundColor(palette.secondaryText)
 
                         ForEach(topModels) { model in
                             let share = CGFloat(model.totalTokens) / CGFloat(maxModel)
@@ -171,20 +172,20 @@ struct AnalyticsDrawerView: View {
                                 HStack {
                                     Text(model.modelName)
                                         .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                        .foregroundColor(Color.white.opacity(0.84))
+                                        .foregroundColor(palette.secondaryText)
                                         .lineLimit(1)
                                     Spacer()
                                     Text(TokenFormatter.format(model.totalTokens))
                                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundColor(Color.white.opacity(0.68))
+                                        .foregroundColor(palette.mutedText)
                                 }
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
                                         Capsule()
-                                            .fill(Color.white.opacity(0.08))
+                                            .fill(palette.trackFill)
                                             .frame(height: 3)
                                         Capsule()
-                                            .fill(Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.85))
+                                            .fill(palette.accentCyan.opacity(0.85))
                                             .frame(width: max(geo.size.width * share, 4), height: 3)
                                     }
                                 }
@@ -201,16 +202,16 @@ struct AnalyticsDrawerView: View {
         HStack(spacing: 3) {
             Text(label)
                 .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                .foregroundColor(Color.white.opacity(0.48))
+                .foregroundColor(palette.mutedText)
             Text(value)
                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                .foregroundColor(Color.white.opacity(0.78))
+                .foregroundColor(palette.secondaryText)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(
             Capsule()
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.controlFill)
         )
     }
 }

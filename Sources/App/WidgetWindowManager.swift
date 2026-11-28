@@ -136,6 +136,8 @@ final class WidgetWindowManager {
     func applyConfiguration() {
         let targetSize = UsageWidgetLayout.targetSize(for: viewModel)
         let allowVisibleHUD = !viewModel.isHudHiddenByHotkey
+        let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
+        let windowAppearance = NSAppearance(named: palette.nsAppearanceName)
 
         // 1. Desktop Pinned Widget Window (just below normal app windows so it stays on desktop & accepts mouse drags)
         if let desktopPanel {
@@ -143,6 +145,7 @@ final class WidgetWindowManager {
             desktopPanel.level = NSWindow.Level(rawValue: belowNormalLevel)
             desktopPanel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             desktopPanel.alphaValue = viewModel.windowOpacity
+            desktopPanel.appearance = windowAppearance
             desktopPanel.isDraggingEnabled = !viewModel.isDesktopPositionLocked
             resizePanelIfNeeded(desktopPanel, to: targetSize)
 
@@ -158,6 +161,7 @@ final class WidgetWindowManager {
             floatingPanel.level = .floating
             floatingPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             floatingPanel.alphaValue = viewModel.windowOpacity
+            floatingPanel.appearance = windowAppearance
             floatingPanel.isDraggingEnabled = true
             resizePanelIfNeeded(floatingPanel, to: targetSize)
 

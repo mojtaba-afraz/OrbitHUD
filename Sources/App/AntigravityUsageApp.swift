@@ -170,9 +170,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let notificationManager = QuotaNotificationManager()
     var windowManager: WidgetWindowManager?
     var hotkeyManager: GlobalHotkeyManager?
+    private var appearanceObserver: NSKeyValueObservation?
+
+    private func syncSystemAppearance() {
+        let best = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        viewModel.isSystemDarkAppearance = (best != .aqua)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        syncSystemAppearance()
+        appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncSystemAppearance()
+            }
+        }
         if let logoURL = Bundle.main.url(forResource: "logo", withExtension: "png"),
            let appIcon = NSImage(contentsOf: logoURL) {
             NSApp.applicationIconImage = appIcon

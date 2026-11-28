@@ -198,6 +198,20 @@ struct MenuBarControlView: View {
                     .frame(width: 155)
                 }
 
+                HStack {
+                    Text("Theme")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Picker("Theme", selection: $viewModel.selectedTheme) {
+                        ForEach(HUDTheme.allCases) { theme in
+                            Text(theme.title).tag(theme)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 155)
+                }
+
                 if viewModel.isHudHiddenByHotkey {
                     HStack {
                         Text("HUD hidden via shortcut")
@@ -413,7 +427,7 @@ struct MenuBarControlView: View {
         }
         .padding(14)
         .frame(width: 356)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, ThemePalette.forTheme(viewModel.resolvedTheme).colorScheme)
         .onAppear {
             viewModel.refreshLaunchAtLoginStatus()
             Task { await viewModel.refreshNow() }

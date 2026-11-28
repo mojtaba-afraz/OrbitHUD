@@ -14,16 +14,22 @@ const bentoContainer = document.getElementById("bento-container");
 const analyticsDrawerEl = document.getElementById("analytics-drawer");
 const widgetCard = document.getElementById("widget-card");
 let latestUpdateState = null;
+let currentResolvedTheme = "obsidian";
 let latestProviderMeta = {
   antigravity: { id: "antigravity", name: "Antigravity", shortName: "AGY", accentColor: "#3DDB94" },
   "claude-code": { id: "claude-code", name: "Claude Code", shortName: "CC", accentColor: "#E8926B" },
   codex: { id: "codex", name: "Codex CLI", shortName: "CDX", accentColor: "#38BDF8" },
+  cursor: { id: "cursor", name: "Cursor", shortName: "CUR", accentColor: "#A78BFA" },
+  "github-copilot": { id: "github-copilot", name: "GitHub Copilot", shortName: "COP", accentColor: "#818CF8" },
+  openrouter: { id: "openrouter", name: "OpenRouter", shortName: "OR", accentColor: "#F472B6" },
+  gemini: { id: "gemini", name: "Gemini", shortName: "GEM", accentColor: "#60A5FA" },
 };
 
 function semanticColor(fraction) {
-  if (fraction <= 0.15) return "#FF5252";
-  if (fraction <= 0.4) return "#FAB838";
-  return "#3DDB94";
+  const isLight = currentResolvedTheme === "frost";
+  if (fraction <= 0.15) return isLight ? "#DC2626" : "#FF5252";
+  if (fraction <= 0.4) return isLight ? "#D97706" : "#FAB838";
+  return isLight ? "#059669" : "#3DDB94";
 }
 
 function renderCircularGauge(fraction, size = 46, strokeWidth = 4.5, showText = true) {
@@ -33,6 +39,8 @@ function renderCircularGauge(fraction, size = 46, strokeWidth = 4.5, showText = 
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - clamped);
   const color = semanticColor(fraction);
+  const trackStroke =
+    currentResolvedTheme === "frost" ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.18)";
 
   return `
     <div class="gauge-wrap" style="width:${size}px;height:${size}px">
@@ -42,7 +50,7 @@ function renderCircularGauge(fraction, size = 46, strokeWidth = 4.5, showText = 
           cy="${size / 2}"
           r="${radius}"
           fill="none"
-          stroke="rgba(255,255,255,0.18)"
+          stroke="${trackStroke}"
           stroke-width="${strokeWidth}"
         />
         <circle
@@ -726,6 +734,8 @@ function renderAnalyticsDrawer(analytics, isOpen, isCompact, visibleGroupIds) {
 }
 
 window.antigravityWidget.onStateUpdate((state) => {
+  currentResolvedTheme = state.resolvedTheme || "obsidian";
+  widgetCard.setAttribute("data-theme", currentResolvedTheme);
   const isFloating = state.mode === "floating";
   modeBadge.textContent = isFloating ? "Float" : "Desktop";
   modeBtnText.textContent = isFloating ? "Pin Desktop" : "Float Top";

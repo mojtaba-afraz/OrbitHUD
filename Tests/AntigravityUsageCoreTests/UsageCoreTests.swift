@@ -816,4 +816,23 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertEqual(groups?[0].buckets[1].id, "gemini-cli-flash")
         XCTAssertEqual(groups?[0].buckets[1].remainingPercentage, 91)
     }
+
+    // MARK: - HUDTheme (#8)
+
+    func testHUDThemeSanitizationAndAutoResolution() {
+        XCTAssertEqual(HUDTheme.sanitized("obsidian"), .obsidian)
+        XCTAssertEqual(HUDTheme.sanitized("FROST"), .frost)
+        XCTAssertEqual(HUDTheme.sanitized("midnight"), .midnight)
+        XCTAssertEqual(HUDTheme.sanitized("auto"), .auto)
+        XCTAssertEqual(HUDTheme.sanitized("unknown"), .obsidian)
+        XCTAssertEqual(HUDTheme.sanitized(nil), .obsidian)
+
+        XCTAssertEqual(HUDTheme.obsidian.resolved(isSystemDark: false), .obsidian)
+        XCTAssertEqual(HUDTheme.frost.resolved(isSystemDark: true), .frost)
+        XCTAssertEqual(HUDTheme.midnight.resolved(isSystemDark: false), .midnight)
+        XCTAssertEqual(HUDTheme.auto.resolved(isSystemDark: true), .obsidian)
+        XCTAssertEqual(HUDTheme.auto.resolved(isSystemDark: false), .frost)
+        XCTAssertTrue(ResolvedHUDTheme.frost.isLight)
+        XCTAssertFalse(ResolvedHUDTheme.obsidian.isLight)
+    }
 }

@@ -78,7 +78,24 @@ public final class UsageViewModel: ObservableObject {
             onWindowConfigChanged?()
         }
     }
+    @Published public var selectedTheme: HUDTheme {
+        didSet {
+            UserDefaults.standard.set(selectedTheme.rawValue, forKey: "hudTheme_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    @Published public var isSystemDarkAppearance: Bool = true {
+        didSet {
+            if oldValue != isSystemDarkAppearance && selectedTheme == .auto {
+                onWindowConfigChanged?()
+            }
+        }
+    }
     @Published public var burnRateInsights: [BucketBurnRateInsight] = []
+
+    public var resolvedTheme: ResolvedHUDTheme {
+        selectedTheme.resolved(isSystemDark: isSystemDarkAppearance)
+    }
     @Published public var hiddenGroupIds: Set<String> {
         didSet {
             UserDefaults.standard.set(Array(hiddenGroupIds), forKey: "hiddenGroupIds_v1")
@@ -351,6 +368,7 @@ public final class UsageViewModel: ObservableObject {
             for: .toggleCompactLayout
         )
         self.isAnalyticsDrawerOpen = UserDefaults.standard.bool(forKey: "isAnalyticsDrawerOpen_v1")
+        self.selectedTheme = HUDTheme.sanitized(UserDefaults.standard.string(forKey: "hudTheme_v1"))
         let savedHidden = UserDefaults.standard.stringArray(forKey: "hiddenGroupIds_v1") ?? []
         self.hiddenGroupIds = Set(savedHidden)
         let savedProvidersRaw = UserDefaults.standard.stringArray(forKey: "enabledProviders_v1") ?? [QuotaProviderID.antigravity.rawValue]

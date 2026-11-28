@@ -40,22 +40,22 @@ struct GlassBentoCard<Content: View>: View {
         viewModel.hoveredCardId == cardId
     }
 
+    private var palette: ThemePalette {
+        ThemePalette.forTheme(viewModel.resolvedTheme)
+    }
+
     var body: some View {
         content()
             .padding(padding)
             .background(
                 ZStack {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(Color.white.opacity(isHovered ? 0.10 : 0.06))
+                        .fill(isHovered ? palette.cardHoverFill : palette.cardFill)
 
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
-                                colors: [
-                                    Color.white.opacity(isHovered ? 0.30 : 0.20),
-                                    Color.white.opacity(0.06),
-                                    Color.white.opacity(0.02)
-                                ],
+                                colors: isHovered ? palette.cardHoverBorder : palette.cardBorder,
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
@@ -82,6 +82,7 @@ struct GlassCircularGauge: View {
     var lineWidth: CGFloat = 4.5
     var showPercentageText: Bool = true
     var fontSize: CGFloat = 13
+    var palette: ThemePalette = .forTheme(.obsidian)
 
     private var clamped: Double {
         min(max(fraction, 0.0), 1.0)
@@ -91,21 +92,15 @@ struct GlassCircularGauge: View {
         Int((clamped * 100.0).rounded())
     }
 
-    static func semanticColor(for fraction: Double) -> Color {
-        if fraction <= 0.15 {
-            return Color(red: 1.0, green: 0.32, blue: 0.32)
-        } else if fraction <= 0.40 {
-            return Color(red: 0.98, green: 0.72, blue: 0.22)
-        } else {
-            return Color(red: 0.24, green: 0.86, blue: 0.58)
-        }
+    static func semanticColor(for fraction: Double, palette: ThemePalette = .forTheme(.obsidian)) -> Color {
+        palette.semanticColor(for: fraction)
     }
 
     var body: some View {
-        let color = Self.semanticColor(for: clamped)
+        let color = palette.semanticColor(for: clamped)
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.12), lineWidth: lineWidth)
+                .stroke(palette.trackFill, lineWidth: lineWidth)
 
             Circle()
                 .trim(from: 0, to: CGFloat(max(clamped, 0.02)))
@@ -120,10 +115,10 @@ struct GlassCircularGauge: View {
                     Text("\(percentage)")
                         .font(.system(size: fontSize, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.white)
+                        .foregroundColor(palette.primaryText)
                     Text("%")
                         .font(.system(size: fontSize * 0.65, weight: .semibold, design: .rounded))
-                        .foregroundColor(Color.white.opacity(0.60))
+                        .foregroundColor(palette.mutedText)
                 }
             }
         }
@@ -135,17 +130,18 @@ struct GlassCircularGauge: View {
 struct GlassProgressBar: View {
     let fraction: Double
     var height: CGFloat = 4.5
+    var palette: ThemePalette = .forTheme(.obsidian)
 
     private var clamped: Double {
         min(max(fraction, 0.0), 1.0)
     }
 
     var body: some View {
-        let color = GlassCircularGauge.semanticColor(for: clamped)
+        let color = palette.semanticColor(for: clamped)
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.10))
+                    .fill(palette.trackFill)
                     .frame(height: height)
 
                 Capsule()
@@ -398,6 +394,10 @@ struct ProviderLogoView: View {
 struct ProviderFilterBarView: View {
     @ObservedObject var viewModel: UsageViewModel
 
+    private var palette: ThemePalette {
+        ThemePalette.forTheme(viewModel.resolvedTheme)
+    }
+
     private var needsHorizontalScroll: Bool {
         viewModel.orderedEnabledProviders.count >= 4
     }
@@ -415,10 +415,10 @@ struct ProviderFilterBarView: View {
         .padding(2.5)
         .background(
             Capsule()
-                .fill(Color.white.opacity(0.06))
+                .fill(palette.tabContainerFill)
                 .overlay(
                     Capsule()
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                        .strokeBorder(palette.controlBorder, lineWidth: 0.6)
                 )
         )
     }
@@ -430,9 +430,9 @@ struct ProviderFilterBarView: View {
                 let st = viewModel.providerStatuses[provider]?.state
                 let iconColor: Color = {
                     if st == .authRequired || st == .rateLimited {
-                        return Color(red: 0.98, green: 0.72, blue: 0.22)
+                        return palette.semanticWarning
                     } else if st == .disconnected {
-                        return Color.white.opacity(0.35)
+                        return palette.mutedText
                     }
                     return UsageWidgetLayout.accentColor(for: provider.rawValue)
                 }()
@@ -454,7 +454,7 @@ struct ProviderFilterBarView: View {
                 }
                 Text(title)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundColor(isActive ? .white : Color.white.opacity(0.70))
+                    .foregroundColor(isActive ? palette.primaryText : palette.secondaryText)
                     .lineLimit(1)
             }
             .padding(.horizontal, scrollable ? 9 : 4)
@@ -462,7 +462,7 @@ struct ProviderFilterBarView: View {
             .frame(height: 20)
             .background(
                 Capsule()
-                    .fill(isActive ? Color.white.opacity(0.16) : Color.clear)
+                    .fill(isActive ? palette.tabActiveFill : Color.clear)
             )
         }
         .buttonStyle(.plain)
@@ -473,6 +473,10 @@ struct ProviderFilterBarView: View {
 struct QuotaBentoContentListView: View {
     @ObservedObject var viewModel: UsageViewModel
     let cardNamespace: String
+
+    private var palette: ThemePalette {
+        ThemePalette.forTheme(viewModel.resolvedTheme)
+    }
 
     private var showProviderBadge: Bool {
         viewModel.enabledProviders.count > 1 && viewModel.activeProviderFilter == "all"
@@ -533,8 +537,8 @@ struct QuotaBentoContentListView: View {
     private func providerStatusBentoCard(status: ProviderStatusInfo) -> some View {
         let accent = UsageWidgetLayout.accentColor(for: status.providerId.rawValue)
         let dotColor: Color = (status.state == .authRequired || status.state == .rateLimited)
-            ? Color(red: 0.98, green: 0.72, blue: 0.22)
-            : Color.white.opacity(0.35)
+            ? palette.semanticWarning
+            : palette.mutedText
 
         return GlassBentoCard(cardId: "\(cardNamespace)-status-\(status.providerId.rawValue)", viewModel: viewModel, cornerRadius: 14, padding: 9) {
             HStack(spacing: 7) {
@@ -555,7 +559,7 @@ struct QuotaBentoContentListView: View {
 
                 Text(status.message ?? "\(status.providerId.displayName) unavailable")
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.76))
+                    .foregroundColor(palette.secondaryText)
                     .lineLimit(1)
 
                 Spacer()
@@ -576,6 +580,7 @@ struct QuotaBentoContentListView: View {
             if w == "5h" || w == "5hr" || w == "five_hour" { return "5h" }
             if w == "weekly" { return "Wk" }
             if w == "daily" { return "1d" }
+            if w == "monthly" { return "Mo" }
             return primaryBucket?.window ?? ""
         }()
 
@@ -586,7 +591,8 @@ struct QuotaBentoContentListView: View {
                         fraction: primary.remainingFraction,
                         size: 46,
                         lineWidth: 4.5,
-                        fontSize: 13
+                        fontSize: 13,
+                        palette: palette
                     )
                 }
 
@@ -597,7 +603,7 @@ struct QuotaBentoContentListView: View {
 
                         Text(group.displayName)
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(.white)
+                            .foregroundColor(palette.primaryText)
                             .lineLimit(1)
 
                         Spacer()
@@ -611,7 +617,7 @@ struct QuotaBentoContentListView: View {
                             )
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(GlassCircularGauge.semanticColor(for: primary.remainingFraction))
+                            .foregroundColor(palette.semanticColor(for: primary.remainingFraction))
                         }
                     }
 
@@ -621,7 +627,7 @@ struct QuotaBentoContentListView: View {
                             HStack {
                                 Text(secondary.windowLabel)
                                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                    .foregroundColor(Color.white.opacity(0.55))
+                                    .foregroundColor(palette.mutedText)
 
                                 Spacer()
 
@@ -632,10 +638,10 @@ struct QuotaBentoContentListView: View {
                                 )
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(Color.white.opacity(0.85))
+                                .foregroundColor(palette.secondaryText)
                             }
 
-                            GlassProgressBar(fraction: secondary.remainingFraction, height: 4)
+                            GlassProgressBar(fraction: secondary.remainingFraction, height: 4, palette: palette)
                         }
                     }
                 }
@@ -648,7 +654,7 @@ struct QuotaBentoContentListView: View {
             HStack(spacing: 10) {
                 Text("All models are hidden")
                     .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.72))
+                    .foregroundColor(palette.secondaryText)
                 Spacer()
                 Button("Show All") {
                     viewModel.showAllGroups()
@@ -678,7 +684,8 @@ struct QuotaBentoContentListView: View {
                     fraction: fraction,
                     size: 42,
                     lineWidth: 4.2,
-                    fontSize: 12
+                    fontSize: 12,
+                    palette: palette
                 )
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -687,7 +694,7 @@ struct QuotaBentoContentListView: View {
 
                         Text(group.displayName)
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(.white)
+                            .foregroundColor(palette.primaryText)
                             .lineLimit(1)
 
                         Spacer()
@@ -695,15 +702,15 @@ struct QuotaBentoContentListView: View {
                         Text("\(pct)% left")
                             .font(.system(size: 11, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(GlassCircularGauge.semanticColor(for: fraction))
+                            .foregroundColor(palette.semanticColor(for: fraction))
                     }
 
-                    GlassProgressBar(fraction: fraction, height: 4)
+                    GlassProgressBar(fraction: fraction, height: 4, palette: palette)
 
                     Text(resetText)
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(Color.white.opacity(0.55))
+                        .foregroundColor(palette.mutedText)
                 }
             }
         }
@@ -717,10 +724,10 @@ struct QuotaBentoContentListView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Connecting to Antigravity...")
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundColor(.white)
+                        .foregroundColor(palette.primaryText)
                     Text("Keep Antigravity open to stream live usage.")
                         .font(.system(size: 10.5, weight: .regular, design: .rounded))
-                        .foregroundColor(Color.white.opacity(0.55))
+                        .foregroundColor(palette.mutedText)
                 }
                 Spacer()
             }
@@ -731,6 +738,10 @@ struct QuotaBentoContentListView: View {
 struct UsageWidgetView: View {
     @ObservedObject var viewModel: UsageViewModel
     let windowRole: WidgetDisplayMode
+
+    private var palette: ThemePalette {
+        ThemePalette.forTheme(viewModel.resolvedTheme)
+    }
 
     private var isFloatingWindow: Bool {
         windowRole == .floatingHUD
@@ -743,17 +754,14 @@ struct UsageWidgetView: View {
     var body: some View {
         ZStack {
             GlassVisualEffectView(
-                material: .hudWindow,
+                material: palette.visualEffectMaterial,
                 cornerRadius: viewModel.isCompactMode ? 22 : 24
             )
 
             RoundedRectangle(cornerRadius: viewModel.isCompactMode ? 22 : 24, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.08),
-                            Color.black.opacity(0.18)
-                        ],
+                        colors: palette.windowGradient,
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -762,11 +770,7 @@ struct UsageWidgetView: View {
             RoundedRectangle(cornerRadius: viewModel.isCompactMode ? 22 : 24, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.38),
-                            Color.white.opacity(0.12),
-                            Color.white.opacity(0.20)
-                        ],
+                        colors: palette.windowBorder,
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -807,7 +811,7 @@ struct UsageWidgetView: View {
                 viewModel.isWidgetHovered = hovering
             }
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, palette.colorScheme)
     }
 
     // MARK: - Header Bar
@@ -818,24 +822,24 @@ struct UsageWidgetView: View {
 
                 Text("OrbitHUD")
                     .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.95))
+                    .foregroundColor(palette.primaryText)
 
                 Circle()
                     .fill(
                         viewModel.snapshot.isLanguageServerConnected
-                            ? Color(red: 0.24, green: 0.86, blue: 0.58)
-                            : Color.white.opacity(0.35)
+                            ? palette.semanticHealthy
+                            : palette.mutedText
                     )
                     .frame(width: 5.5, height: 5.5)
 
                 Text(isFloatingWindow ? "Float" : "Desktop")
                     .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.50))
+                    .foregroundColor(palette.mutedText)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
                     .background(
                         Capsule()
-                            .fill(Color.white.opacity(0.08))
+                            .fill(palette.controlFill)
                     )
             }
 
@@ -900,7 +904,7 @@ struct UsageWidgetView: View {
             if items.isEmpty && !viewModel.snapshot.quotaGroups.isEmpty {
                 Text("Models hidden")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.70))
+                    .foregroundColor(palette.secondaryText)
                 Spacer()
                 glassPillButton(title: "Show All", systemName: "eye") {
                     viewModel.showAllGroups()
@@ -908,18 +912,18 @@ struct UsageWidgetView: View {
             } else if items.isEmpty, let status = viewModel.visibleStatusCards.first {
                 Circle()
                     .fill(status.state == .authRequired || status.state == .rateLimited
-                          ? Color(red: 0.98, green: 0.72, blue: 0.22)
-                          : Color.white.opacity(0.35))
+                          ? palette.semanticWarning
+                          : palette.mutedText)
                     .frame(width: 5.5, height: 5.5)
                 Text(status.message ?? "\(status.providerId.displayName) unavailable")
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.76))
+                    .foregroundColor(palette.secondaryText)
                     .lineLimit(1)
                 Spacer()
             } else if items.isEmpty {
                 Text("Waiting for live quota...")
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.65))
+                    .foregroundColor(palette.mutedText)
                     .lineLimit(1)
                 Spacer()
             } else {
@@ -929,14 +933,15 @@ struct UsageWidgetView: View {
                             fraction: item.remainingFraction,
                             size: 24,
                             lineWidth: 2.8,
-                            showPercentageText: false
+                            showPercentageText: false,
+                            palette: palette
                         )
 
                         VStack(alignment: .leading, spacing: 0.5) {
                             Text("\(item.remainingPercentage)%")
                                 .font(.system(size: 10.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(.white)
+                                .foregroundColor(palette.primaryText)
 
                             HStack(spacing: 3) {
                                 if multiProvider {
@@ -946,7 +951,7 @@ struct UsageWidgetView: View {
                                 }
                                 Text(shortPillLabel(item.title))
                                     .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                                    .foregroundColor(Color.white.opacity(0.55))
+                                    .foregroundColor(palette.mutedText)
                                     .lineLimit(1)
                             }
                         }
@@ -973,14 +978,14 @@ struct UsageWidgetView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(isActive ? Color(red: 0.98, green: 0.72, blue: 0.22) : Color.white.opacity(0.78))
+                .foregroundColor(isActive ? palette.semanticWarning : palette.secondaryText)
                 .frame(width: 22, height: 22)
                 .background(
                     Circle()
-                        .fill(Color.white.opacity(isActive ? 0.18 : 0.10))
+                        .fill(isActive ? palette.controlActiveFill : palette.controlFill)
                         .overlay(
                             Circle()
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                                .strokeBorder(palette.controlBorder, lineWidth: 0.6)
                         )
                 )
         }
@@ -1000,15 +1005,15 @@ struct UsageWidgetView: View {
                 Text(title)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
             }
-            .foregroundColor(Color.white.opacity(0.88))
+            .foregroundColor(palette.primaryText)
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
             .background(
                 Capsule()
-                    .fill(Color.white.opacity(0.12))
+                    .fill(palette.controlFill)
                     .overlay(
                         Capsule()
-                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
+                            .strokeBorder(palette.controlBorder, lineWidth: 0.6)
                     )
             )
         }

@@ -7,6 +7,7 @@ const {
   Menu,
   Notification,
   globalShortcut,
+  nativeTheme,
   ipcMain,
   screen,
   nativeImage,
@@ -51,6 +52,12 @@ const {
   listConfiguredSecretStatus,
 } = require("./providers/providerSecrets");
 const { getCursorStateDbPath } = require("./providers/cursorProvider");
+const {
+  THEME_OPTIONS,
+  DEFAULT_THEME,
+  sanitizeTheme,
+  resolveTheme,
+} = require("./themes");
 
 const providerManager = new ProviderManager();
 const quotaAlertEvaluator = new QuotaAlertEvaluator();
@@ -108,6 +115,7 @@ const DEFAULT_STATE = {
   hotkeyToggleVisibility: DEFAULT_HOTKEYS.toggleVisibility,
   hotkeyToggleCompact: DEFAULT_HOTKEYS.toggleCompactLayout,
   analyticsDrawerOpen: false,
+  theme: DEFAULT_THEME,
   alertsEnabled: false,
   lowQuotaThreshold: 20,
   notifyOnReset: true,
@@ -167,6 +175,7 @@ function loadState() {
       merged.hotkeyToggleCompact
     );
     merged.analyticsDrawerOpen = Boolean(merged.analyticsDrawerOpen);
+    merged.theme = sanitizeTheme(merged.theme);
     merged.alertsEnabled = Boolean(merged.alertsEnabled);
     merged.lowQuotaThreshold = THRESHOLD_PRESETS.includes(merged.lowQuotaThreshold)
       ? merged.lowQuotaThreshold
@@ -540,6 +549,8 @@ function sendStateToRenderer() {
     providerMeta: PROVIDER_META,
     hiddenGroupIds: state.hiddenGroupIds,
     analyticsDrawerOpen: Boolean(state.analyticsDrawerOpen),
+    theme: state.theme,
+    resolvedTheme: resolveTheme(state.theme, nativeTheme.shouldUseDarkColors),
     analytics: latestAnalytics,
     quotaData: state.lastQuotaData,
     appVersion: app.getVersion(),
@@ -1196,6 +1207,20 @@ function buildControlMenuTemplate() {
       ],
     },
     {
+      label: "Theme",
+      submenu: THEME_OPTIONS.map((t) => ({
+        label: t.label,
+        type: "radio",
+        checked: state.theme === t.id,
+        click: () => {
+          state.theme = t.id;
+          saveState();
+          sendStateToRenderer();
+          updateTrayMenu();
+        },
+      })),
+    },
+    {
       label: "Window Opacity",
       submenu: [1.0, 0.95, 0.85, 0.75, 0.65].map((op) => ({
         label: `${Math.round(op * 100)}%`,
@@ -1445,6 +1470,11 @@ app.whenReady().then(() => {
   createWidgetWindow();
   screen.on("display-removed", ensureWidgetOnScreen);
   screen.on("display-metrics-changed", ensureWidgetOnScreen);
+  nativeTheme.on("updated", () => {
+    if (state.theme === "auto") {
+      sendStateToRenderer();
+    }
+  });
   setupAuthAndDaemonWatchers();
   applyGlobalHotkeys();
   scheduleRefreshTimer(sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds) * 1000);
