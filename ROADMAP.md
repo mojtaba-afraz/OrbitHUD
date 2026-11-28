@@ -34,9 +34,9 @@ Focus: Deeper usage insights, visual customization, and broader opt-in AI coding
 
 | Status | Feature | Platforms | Issue |
 | :---: | :--- | :--- | :---: |
-| ⬜ | **Burn Rate, Time-to-Depletion & 7-Day Token Analytics Drawer** | macOS, Win/Linux | [#6](https://github.com/mojtaba-afraz/OrbitHUD/issues/6) |
-| ⬜ | **Expand Opt-in Multi-Provider Support** (Cursor, GitHub Copilot, OpenRouter / Gemini API) | macOS, Win/Linux | [#7](https://github.com/mojtaba-afraz/OrbitHUD/issues/7) |
-| ⬜ | **Glassmorphic Themes & Auto Light/Dark Adaptation** (Obsidian, Frost, Midnight, Auto) | macOS, Win/Linux | [#8](https://github.com/mojtaba-afraz/OrbitHUD/issues/8) |
+| ✅ | **Burn Rate, Time-to-Depletion & 7-Day Token Analytics Drawer** | macOS, Win/Linux | [#6](https://github.com/mojtaba-afraz/OrbitHUD/issues/6) |
+| ✅ | **Expand Opt-in Multi-Provider Support** (Cursor, GitHub Copilot, OpenRouter / Gemini API) | macOS, Win/Linux | [#7](https://github.com/mojtaba-afraz/OrbitHUD/issues/7) |
+| ✅ | **Glassmorphic Themes & Auto Light/Dark Adaptation** (Obsidian, Frost, Midnight, Auto) | macOS, Win/Linux | [#8](https://github.com/mojtaba-afraz/OrbitHUD/issues/8) |
 
 ---
 

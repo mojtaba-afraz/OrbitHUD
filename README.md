@@ -4,7 +4,7 @@
   <h1>OrbitHUD</h1>
   <p><strong>Never hit a 5-hour AI rate limit mid-flow again.</strong></p>
   <p>
-    A native <strong>macOS (SwiftUI)</strong> &amp; cross-platform (<strong>Windows / Linux</strong>) glassmorphic desktop HUD that tracks your live <strong>Google Antigravity</strong>, <strong>Claude Code</strong>, and <strong>OpenAI Codex CLI</strong> quotas — with proactive smart alerts, SHA256-verified auto-updates, and zero telemetry.
+    A native <strong>macOS (SwiftUI)</strong> &amp; cross-platform (<strong>Windows / Linux</strong>) glassmorphic desktop HUD that tracks live <strong>Google Antigravity</strong>, <strong>Claude Code</strong>, <strong>OpenAI Codex CLI</strong>, <strong>Cursor</strong>, <strong>GitHub Copilot</strong>, <strong>OpenRouter</strong>, and <strong>Gemini CLI / API</strong> quotas — with burn-rate analytics, smart alerts, global hotkeys, adaptive glass themes, SHA256-verified auto-updates, and zero telemetry.
   </p>
 
   <p>
@@ -18,7 +18,7 @@
     <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/mojtaba-afraz/OrbitHUD?style=flat-square&color=38BDF8&label=Release" alt="Latest Release" /></a>
     <a href="../../releases"><img src="https://img.shields.io/github/downloads/mojtaba-afraz/OrbitHUD/total?style=flat-square&color=3DDB94&label=Downloads" alt="Total Downloads" /></a>
     <a href="../../releases/latest"><img src="https://img.shields.io/github/downloads/mojtaba-afraz/OrbitHUD/latest/total?style=flat-square&color=22D3EE&label=Latest%20Downloads" alt="Latest Release Downloads" /></a>
-    <img src="https://img.shields.io/badge/Providers-Antigravity%20%7C%20Claude%20Code%20%7C%20Codex-E8926B?style=flat-square" alt="Supported Providers" />
+    <img src="https://img.shields.io/badge/Providers-7%20AI%20Tools%20(Opt--In)-E8926B?style=flat-square" alt="Supported Providers" />
     <img src="https://img.shields.io/badge/Telemetry-Zero-3DDB94?style=flat-square" alt="Zero Telemetry" />
     <img src="https://img.shields.io/badge/License-MIT-38BDF8?style=flat-square" alt="MIT License" />
   </p>
@@ -41,11 +41,13 @@ Coding with AI agents is effortless — until a silent 5-hour quota wall interru
 | Capability | What You Get |
 | :--- | :--- |
 | **🍎 True Native macOS App** | Built in **Swift & SwiftUI** with real `NSVisualEffectView` behind-window blur — tiny RAM/CPU footprint (not an Electron wrapper on macOS). |
+| **📊 Burn Rate, Runway & 7-Day Token Analytics** | Expandable glassmorphic analytics drawer tracking live `%/hr` burn velocity, estimated **time-to-depletion** before window reset, 7-day token activity chart, and top models breakdown. |
+| **🧩 7-Provider Ecosystem (Opt-In)** | Connects locally to **Google Antigravity** (`127.0.0.1`) out of the box, plus opt-in **Claude Code**, **Codex CLI**, **Cursor**, **GitHub Copilot**, **OpenRouter**, and **Gemini CLI / API** with scrollable filter tabs and instant logout / account-switch detection. |
+| **🎨 Adaptive Glassmorphic Themes** | Switch between **Obsidian**, **Frost** (light glass), **Midnight**, or **Auto (System)** Light/Dark adaptation across both native macOS and Windows/Linux. |
+| **⌨️ Global Hotkeys & Configurable Primary Metric** | Permission-free global shortcuts (`⌥⇧O` / `Alt+Shift+O` to toggle HUD visibility, `⌥⇧P` / `Alt+Shift+P` for Bento ↔ Compact Pill), configurable refresh interval (`15s`–`5m`), and Menu Bar/Tray **Auto Lowest** or **Pinned Model** metric. |
 | **🔔 Smart Quota Alerts & Reset Notifications** | Opt-in native OS notifications (`UNUserNotificationCenter` / Electron `Notification`) when any visible bucket drops below your threshold (`20%`, `15%`, `10%`, `5%`) **and** when your 5h/weekly window resets back to `100%` — with per-cycle anti-spam deduplication. |
-| **🧩 Unified Multi-Provider HUD** | Connects locally to **Google Antigravity** (`127.0.0.1`) out of the box, with opt-in support for **Claude Code** and **OpenAI Codex CLI**, segmented provider filter tabs, and instant logout / account-switch detection. |
 | **🔄 SHA256-Verified Auto-Updater** | Automatic GitHub Releases update detection, live download progress banner, fail-closed **SHA256 verification** against `SHA256SUMS.txt`, and one-click relaunch on **macOS, Windows, and Linux**. |
 | **🪟 3 Display Modes + 52px Coding Pill** | Switch between **Floating HUD** (always-on-top across spaces), **Desktop Widget** (pinned to wallpaper with position lock), and **Menu Bar / System Tray** — or collapse into a 52px Compact Pill while coding. |
-| **🛡 Built for Daily Reliability** | **Launch at Login**, **Multi-Monitor off-screen recovery**, per-model Hide/Show toggles, and live file-system watchers for zero-lag updates. |
 
 ---
 
@@ -108,7 +110,7 @@ OrbitHUD is designed for developers who care deeply about what touches their cre
 | Area | Behavior |
 | :--- | :--- |
 | **Google Antigravity (Default)** | 100% local loopback (`127.0.0.1`) to your running Antigravity Language Server. Zero external API calls, zero API keys. |
-| **Claude Code & Codex CLI (Opt-In)** | Disabled by default. When enabled in **Settings → Providers**, reads local CLI credentials (`macOS Keychain` / `~/.claude/.credentials.json` or `~/.codex/auth.json`) strictly to query official usage endpoints. |
+| **Opt-In Providers (Claude Code, Codex, Cursor, Copilot, OpenRouter, Gemini)** | All disabled by default. When enabled in **Settings → Providers**, reads local CLI credentials (`macOS Keychain` / `~/.claude` / `~/.codex` / `~/.config/gh` / Cursor `state.vscdb` / `~/.gemini/oauth_creds.json`) or optional user-saved keys stored in macOS Keychain / Electron `safeStorage`, strictly querying official provider endpoints. |
 | **Auto-Updates** | Queries GitHub Releases (`api.github.com`) and **enforces fail-closed SHA256 verification** against `SHA256SUMS.txt` before installing — any mismatch aborts and deletes the download. |
 | **Telemetry & Tracking** | **Zero.** No analytics SDKs, no crash reporters, no third-party servers. |
 
@@ -118,10 +120,9 @@ OrbitHUD is designed for developers who care deeply about what touches their cre
 
 OrbitHUD is actively developed in the open — see what's shipped and what's next in [**ROADMAP.md**](ROADMAP.md):
 
-- ✅ **Native macOS Auto-Updater** with SHA256 verification ([#1](../../issues/1))
-- ✅ **Smart Quota Alerts & Reset Notifications** across macOS, Windows & Linux ([#4](../../issues/4))
-- ✅ **Release Download Analytics** via GitHub API, zero telemetry ([#11](../../issues/11))
-- ⬜ **Next up (`v1.3.0` / `v1.4.0`):** Refresh Interval UI ([#2](../../issues/2)), Configurable Menu Bar/Tray Primary Model ([#3](../../issues/3)), Global Hotkey ([#5](../../issues/5)), Burn-Rate & 7-Day Token Analytics Drawer ([#6](../../issues/6)), Cursor/Copilot/OpenRouter Providers ([#7](../../issues/7)), Glassmorphic Themes ([#8](../../issues/8))
+- ✅ **`v1.3.0` Shipped:** Native macOS Auto-Updater ([#1](../../issues/1)), Refresh Interval UI ([#2](../../issues/2)), Configurable Menu Bar/Tray Primary Model ([#3](../../issues/3)), Smart Quota & Reset Alerts ([#4](../../issues/4)), Global Hotkeys ([#5](../../issues/5)), Release Download Analytics ([#11](../../issues/11))
+- ✅ **`v1.4.0` Shipped:** Burn Rate, Time-to-Depletion & 7-Day Token Analytics Drawer ([#6](../../issues/6)), Opt-in Cursor / GitHub Copilot / OpenRouter / Gemini Providers ([#7](../../issues/7)), Glassmorphic Themes & Auto Light/Dark Adaptation ([#8](../../issues/8))
+- ⬜ **Next up (`v2.0.0`):** Native macOS WidgetKit Extension ([#9](../../issues/9)), Windows & Linux ARM64 Release Builds ([#10](../../issues/10))
 
 Want to contribute? Browse [`good first issue`](../../labels/good%20first%20issue) or [`help wanted`](../../labels/help%20wanted) and open a Pull Request!
 
