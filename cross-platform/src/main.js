@@ -46,6 +46,11 @@ const {
 } = require("./hotkeys");
 const { QuotaBurnRateTracker } = require("./burnRate");
 const { TranscriptUsageAggregator } = require("./tokenAnalytics");
+const {
+  saveProviderSecret,
+  listConfiguredSecretStatus,
+} = require("./providers/providerSecrets");
+const { getCursorStateDbPath } = require("./providers/cursorProvider");
 
 const providerManager = new ProviderManager();
 const quotaAlertEvaluator = new QuotaAlertEvaluator();
@@ -53,6 +58,7 @@ const burnRateTracker = new QuotaBurnRateTracker();
 const transcriptAggregator = new TranscriptUsageAggregator();
 
 let widgetWindow = null;
+let credentialsWindow = null;
 let tray = null;
 let refreshTimer = null;
 let activeRefreshIntervalMs = 0;
@@ -750,8 +756,12 @@ function setupAuthAndDaemonWatchers() {
   const home = os.homedir();
   const watchDirs = new Set([
     ...getCandidateDaemonDirs(home),
+    path.join(home, ".gemini"),
     path.join(home, ".claude"),
     process.env.CODEX_HOME || path.join(home, ".codex"),
+    path.join(home, ".config", "gh"),
+    path.join(home, ".config", "github-copilot"),
+    path.dirname(getCursorStateDbPath(process.platform, home, process.env)),
   ]);
 
   const triggerDebouncedRefresh = () => {
@@ -903,24 +913,31 @@ function buildControlMenuTemplate() {
           },
         ];
 
-  const providersSubmenu = PROVIDER_ORDER.map((id) => {
-    const meta = PROVIDER_META[id];
-    const isEnabled = enabledSet.has(id);
-    const statusObj = state.lastQuotaData?.providerStatuses?.[id];
-    const statusTag =
-      isEnabled && statusObj?.status === "auth_required"
-        ? " (Login needed)"
-        : isEnabled && statusObj?.status === "rate_limited"
-        ? " (Rate limited)"
-        : "";
-    return {
-      label: `${meta.name}${statusTag}`,
-      type: "checkbox",
-      checked: isEnabled,
-      enabled: !(isEnabled && enabledSet.size <= 1),
-      click: () => toggleProvider(id),
-    };
-  });
+  const providersSubmenu = [
+    ...PROVIDER_ORDER.map((id) => {
+      const meta = PROVIDER_META[id];
+      const isEnabled = enabledSet.has(id);
+      const statusObj = state.lastQuotaData?.providerStatuses?.[id];
+      const statusTag =
+        isEnabled && statusObj?.status === "auth_required"
+          ? " (Login needed)"
+          : isEnabled && statusObj?.status === "rate_limited"
+          ? " (Rate limited)"
+          : "";
+      return {
+        label: `${meta.name}${statusTag}`,
+        type: "checkbox",
+        checked: isEnabled,
+        enabled: !(isEnabled && enabledSet.size <= 1),
+        click: () => toggleProvider(id),
+      };
+    }),
+    { type: "separator" },
+    {
+      label: "Configure API Keys & Tokens...",
+      click: () => openCredentialsWindow(),
+    },
+  ];
 
   const multiProvider = enabledSet.size > 1;
   const visibleModelsSubmenu =
@@ -1347,6 +1364,67 @@ ipcMain.handle("widget:check-update", async () => {
 
 ipcMain.on("widget:start-update", () => {
   startAutoUpdateDownload();
+});
+
+function openCredentialsWindow() {
+  if (credentialsWindow && !credentialsWindow.isDestroyed()) {
+    credentialsWindow.show();
+    credentialsWindow.focus();
+    return;
+  }
+  credentialsWindow = new BrowserWindow({
+    width: 420,
+    height: 410,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    title: "OrbitHUD — Provider API Keys",
+    backgroundColor: "#0d1018",
+    icon: getAppIconImage(),
+    webPreferences: {
+      preload: path.join(__dirname, "credentialsPreload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  credentialsWindow.setMenuBarVisibility(false);
+  credentialsWindow.loadFile(path.join(__dirname, "credentials.html"));
+  credentialsWindow.on("closed", () => {
+    credentialsWindow = null;
+  });
+}
+
+ipcMain.handle("credentials:get-status", () => {
+  return listConfiguredSecretStatus([
+    "openrouter",
+    "cursor",
+    "github-copilot",
+    "gemini",
+  ]);
+});
+
+ipcMain.handle("credentials:save-key", (_event, payload) => {
+  const providerId = payload?.providerId;
+  const key = payload?.key || "";
+  if (!providerId || !PROVIDER_ORDER.includes(providerId)) return false;
+  saveProviderSecret(providerId, key);
+  providerManager.cache.delete(providerId);
+  if (key.trim() && !state.enabledProviders.includes(providerId)) {
+    state.enabledProviders = PROVIDER_ORDER.filter(
+      (id) => state.enabledProviders.includes(id) || id === providerId
+    );
+    saveState();
+    applyWindowMode();
+    sendStateToRenderer();
+  }
+  refreshQuota(true);
+  return true;
+});
+
+ipcMain.on("credentials:close", () => {
+  if (credentialsWindow && !credentialsWindow.isDestroyed()) {
+    credentialsWindow.close();
+  }
 });
 
 ipcMain.on("widget:dismiss-update", () => {

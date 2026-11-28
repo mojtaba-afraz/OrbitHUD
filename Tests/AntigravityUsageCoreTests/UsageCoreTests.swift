@@ -710,4 +710,110 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertFalse(freshInsights[0].willDepleteBeforeReset)
         XCTAssertEqual(freshInsights[0].formattedRunway(relativeTo: freshNow), "Safe until reset")
     }
+
+    // MARK: - Expanded Opt-in Providers (#7)
+
+    func testGitHubCopilotParsingAndGhHostsYAML() {
+        let yaml = """
+        github.com:
+            user: mojtaba
+            oauth_token: gho_sampleToken123456
+            git_protocol: https
+        """
+        XCTAssertEqual(GitHubCopilotQuotaFetcher.parseGhHostsYAML(yaml), "gho_sampleToken123456")
+
+        let hostsJson = #"{"github.com":{"user":"dev","oauth_token":"ghu_vscodeToken789"}}"#
+        XCTAssertEqual(GitHubCopilotQuotaFetcher.parseCopilotHostsJSON(hostsJson), "ghu_vscodeToken789")
+
+        let usageJson = """
+        {
+          "copilot_plan": "pro",
+          "quota_reset_date_utc": "2026-12-01T00:00:00Z",
+          "quota_snapshots": {
+            "premium_interactions": { "entitlement": 300, "remaining": 210, "percent_remaining": 70.0, "unlimited": false },
+            "chat": { "entitlement": 500, "remaining": 450, "unlimited": false }
+          }
+        }
+        """
+        let groups = GitHubCopilotQuotaFetcher.parseUsageJSON(Data(usageJson.utf8))
+        XCTAssertEqual(groups?.count, 1)
+        XCTAssertEqual(groups?[0].providerId, "github-copilot")
+        XCTAssertEqual(groups?[0].displayName, "GitHub Copilot (Pro)")
+        XCTAssertEqual(groups?[0].buckets.count, 2)
+        XCTAssertEqual(groups?[0].buckets[0].remainingPercentage, 70)
+        XCTAssertEqual(groups?[0].buckets[1].remainingPercentage, 90)
+        XCTAssertNotNil(groups?[0].buckets[0].resetTime)
+    }
+
+    func testCursorParsingAndSQLiteTokenDiscovery() throws {
+        // ConnectRPC modern usage payload
+        let modernJson = """
+        {
+          "billingCycleEnd": "2026-12-15T00:00:00Z",
+          "planUsage": { "limit": 2000, "totalSpend": 500 }
+        }
+        """
+        let groups = CursorQuotaFetcher.parseUsageJSON(Data(modernJson.utf8))
+        XCTAssertEqual(groups?.count, 1)
+        XCTAssertEqual(groups?[0].providerId, "cursor")
+        XCTAssertEqual(groups?[0].buckets[0].remainingPercentage, 75)
+        XCTAssertNotNil(groups?[0].buckets[0].resetTime)
+
+        // Legacy /api/usage format
+        let legacyJson = #"{"gpt-4":{"numRequests":125,"maxRequestUsage":500}}"#
+        let legacyGroups = CursorQuotaFetcher.parseUsageJSON(Data(legacyJson.utf8))
+        XCTAssertEqual(legacyGroups?[0].buckets[0].remainingPercentage, 75)
+
+        // Env discovery overrides missing DB
+        let fetcher = CursorQuotaFetcher()
+        XCTAssertEqual(
+            fetcher.discoverCredential(env: ["CURSOR_ACCESS_TOKEN": "curs_tok_abc"], stateDBURL: URL(fileURLWithPath: "/nonexistent/state.vscdb")),
+            .token("curs_tok_abc")
+        )
+    }
+
+    func testOpenRouterKeyAndCreditsParsing() {
+        // Key with explicit spend limit
+        let limitedKey = #"{"data":{"label":"DevKey","limit":20.0,"limit_remaining":15.0,"usage":5.0}}"#
+        let groups1 = OpenRouterQuotaFetcher.parseKeyAndCreditsJSON(keyData: Data(limitedKey.utf8))
+        XCTAssertEqual(groups1?.count, 1)
+        XCTAssertEqual(groups1?[0].displayName, "OpenRouter (DevKey)")
+        XCTAssertEqual(groups1?[0].buckets[0].remainingPercentage, 75)
+        XCTAssertTrue(groups1?[0].buckets[0].windowLabel.contains("$15.00 / $20.00") ?? false)
+
+        // Unlimited key with /credits payload
+        let unlimitedKey = #"{"data":{"limit":null,"usage":4.5}}"#
+        let credits = #"{"data":{"total_credits":50.0,"total_usage":10.0}}"#
+        let groups2 = OpenRouterQuotaFetcher.parseKeyAndCreditsJSON(
+            keyData: Data(unlimitedKey.utf8),
+            creditsData: Data(credits.utf8)
+        )
+        XCTAssertEqual(groups2?[0].buckets[0].remainingPercentage, 80)
+        XCTAssertTrue(groups2?[0].buckets[0].windowLabel.contains("$40.00 / $50.00") ?? false)
+    }
+
+    func testGeminiCLIQuotaAndCredentialParsing() {
+        XCTAssertEqual(
+            GeminiQuotaFetcher.parseOAuthAccessToken(from: #"{"access_token":"ya29.test_token"}"#),
+            "ya29.test_token"
+        )
+
+        let oauthQuota = """
+        {
+          "buckets": [
+            { "modelId": "gemini-2.5-pro", "remainingFraction": 0.62, "resetTime": "2026-11-29T00:00:00Z" },
+            { "modelId": "gemini-2.5-flash", "remainingFraction": 0.91, "resetTime": "2026-11-29T00:00:00Z" },
+            { "modelId": "gemini-2.5-pro-exp", "remainingFraction": 0.85, "resetTime": "2026-11-29T00:00:00Z" }
+          ]
+        }
+        """
+        let groups = GeminiQuotaFetcher.parseOAuthQuotaJSON(Data(oauthQuota.utf8))
+        XCTAssertEqual(groups?.count, 1)
+        XCTAssertEqual(groups?[0].providerId, "gemini")
+        XCTAssertEqual(groups?[0].buckets.count, 2)
+        XCTAssertEqual(groups?[0].buckets[0].id, "gemini-cli-pro")
+        XCTAssertEqual(groups?[0].buckets[0].remainingPercentage, 62)
+        XCTAssertEqual(groups?[0].buckets[1].id, "gemini-cli-flash")
+        XCTAssertEqual(groups?[0].buckets[1].remainingPercentage, 91)
+    }
 }

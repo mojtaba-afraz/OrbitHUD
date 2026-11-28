@@ -165,6 +165,14 @@ enum UsageWidgetLayout {
             return Color(red: 0.91, green: 0.57, blue: 0.42)
         case QuotaProviderID.codex.rawValue:
             return Color(red: 0.22, green: 0.74, blue: 0.97)
+        case QuotaProviderID.cursor.rawValue:
+            return Color(red: 0.65, green: 0.55, blue: 0.98)
+        case QuotaProviderID.githubCopilot.rawValue:
+            return Color(red: 0.51, green: 0.65, blue: 1.0)
+        case QuotaProviderID.openRouter.rawValue:
+            return Color(red: 0.96, green: 0.45, blue: 0.71)
+        case QuotaProviderID.gemini.rawValue:
+            return Color(red: 0.31, green: 0.67, blue: 1.0)
         default:
             return Color(red: 0.24, green: 0.86, blue: 0.58)
         }
@@ -234,11 +242,78 @@ struct ProviderLogoView: View {
                 claudeStarburst
             case QuotaProviderID.codex.rawValue:
                 codexHexKnot
+            case QuotaProviderID.cursor.rawValue:
+                cursorCubeGlyph
+            case QuotaProviderID.githubCopilot.rawValue:
+                copilotVisorGlyph
+            case QuotaProviderID.openRouter.rawValue:
+                openRouterNodesGlyph
+            case QuotaProviderID.gemini.rawValue:
+                OrbitHUDSparkleCoreShape().fill(resolvedColor)
             default:
                 antigravityArch
             }
         }
         .frame(width: size, height: size)
+    }
+
+    private var cursorCubeGlyph: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            Path { p in
+                p.move(to: CGPoint(x: w * 0.50, y: h * 0.08))
+                p.addLine(to: CGPoint(x: w * 0.90, y: h * 0.30))
+                p.addLine(to: CGPoint(x: w * 0.90, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.50, y: h * 0.94))
+                p.addLine(to: CGPoint(x: w * 0.10, y: h * 0.72))
+                p.addLine(to: CGPoint(x: w * 0.10, y: h * 0.30))
+                p.closeSubpath()
+                p.move(to: CGPoint(x: w * 0.50, y: h * 0.08))
+                p.addLine(to: CGPoint(x: w * 0.50, y: h * 0.52))
+                p.addLine(to: CGPoint(x: w * 0.90, y: h * 0.72))
+                p.move(to: CGPoint(x: w * 0.50, y: h * 0.52))
+                p.addLine(to: CGPoint(x: w * 0.10, y: h * 0.72))
+            }
+            .stroke(resolvedColor, style: StrokeStyle(lineWidth: max(size * 0.12, 1.1), lineCap: .round, lineJoin: .round))
+        }
+    }
+
+    private var copilotVisorGlyph: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                RoundedRectangle(cornerRadius: h * 0.30, style: .continuous)
+                    .stroke(resolvedColor, lineWidth: max(size * 0.13, 1.15))
+                    .frame(width: w * 0.88, height: h * 0.58)
+                HStack(spacing: w * 0.20) {
+                    Circle().fill(resolvedColor).frame(width: w * 0.17, height: w * 0.17)
+                    Circle().fill(resolvedColor).frame(width: w * 0.17, height: w * 0.17)
+                }
+            }
+            .frame(width: w, height: h)
+        }
+    }
+
+    private var openRouterNodesGlyph: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                Path { p in
+                    p.move(to: CGPoint(x: w * 0.18, y: h * 0.50))
+                    p.addLine(to: CGPoint(x: w * 0.50, y: h * 0.50))
+                    p.addLine(to: CGPoint(x: w * 0.82, y: h * 0.22))
+                    p.move(to: CGPoint(x: w * 0.50, y: h * 0.50))
+                    p.addLine(to: CGPoint(x: w * 0.82, y: h * 0.78))
+                }
+                .stroke(resolvedColor, style: StrokeStyle(lineWidth: max(size * 0.12, 1.1), lineCap: .round, lineJoin: .round))
+                Circle().fill(resolvedColor).frame(width: w * 0.22, height: w * 0.22).position(x: w * 0.18, y: h * 0.50)
+                Circle().fill(resolvedColor).frame(width: w * 0.22, height: w * 0.22).position(x: w * 0.82, y: h * 0.22)
+                Circle().fill(resolvedColor).frame(width: w * 0.22, height: w * 0.22).position(x: w * 0.82, y: h * 0.78)
+            }
+        }
     }
 
     private var antigravityArch: some View {
@@ -323,20 +398,18 @@ struct ProviderLogoView: View {
 struct ProviderFilterBarView: View {
     @ObservedObject var viewModel: UsageViewModel
 
+    private var needsHorizontalScroll: Bool {
+        viewModel.orderedEnabledProviders.count >= 4
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            filterTab(id: "all", title: "All", providerId: nil, iconColor: nil)
-            ForEach(viewModel.orderedEnabledProviders) { provider in
-                let st = viewModel.providerStatuses[provider]?.state
-                let iconColor: Color = {
-                    if st == .authRequired || st == .rateLimited {
-                        return Color(red: 0.98, green: 0.72, blue: 0.22)
-                    } else if st == .disconnected {
-                        return Color.white.opacity(0.35)
-                    }
-                    return UsageWidgetLayout.accentColor(for: provider.rawValue)
-                }()
-                filterTab(id: provider.rawValue, title: provider.shortTabName, providerId: provider.rawValue, iconColor: iconColor)
+        Group {
+            if needsHorizontalScroll {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tabRow(scrollable: true)
+                }
+            } else {
+                tabRow(scrollable: false)
             }
         }
         .padding(2.5)
@@ -350,7 +423,25 @@ struct ProviderFilterBarView: View {
         )
     }
 
-    private func filterTab(id: String, title: String, providerId: String?, iconColor: Color?) -> some View {
+    private func tabRow(scrollable: Bool) -> some View {
+        HStack(spacing: 4) {
+            filterTab(id: "all", title: "All", providerId: nil, iconColor: nil, scrollable: scrollable)
+            ForEach(viewModel.orderedEnabledProviders) { provider in
+                let st = viewModel.providerStatuses[provider]?.state
+                let iconColor: Color = {
+                    if st == .authRequired || st == .rateLimited {
+                        return Color(red: 0.98, green: 0.72, blue: 0.22)
+                    } else if st == .disconnected {
+                        return Color.white.opacity(0.35)
+                    }
+                    return UsageWidgetLayout.accentColor(for: provider.rawValue)
+                }()
+                filterTab(id: provider.rawValue, title: provider.shortTabName, providerId: provider.rawValue, iconColor: iconColor, scrollable: scrollable)
+            }
+        }
+    }
+
+    private func filterTab(id: String, title: String, providerId: String?, iconColor: Color?, scrollable: Bool) -> some View {
         let isActive = viewModel.activeProviderFilter == id
         return Button {
             withAnimation(.easeOut(duration: 0.14)) {
@@ -366,7 +457,8 @@ struct ProviderFilterBarView: View {
                     .foregroundColor(isActive ? .white : Color.white.opacity(0.70))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, scrollable ? 9 : 4)
+            .frame(maxWidth: scrollable ? nil : .infinity)
             .frame(height: 20)
             .background(
                 Capsule()

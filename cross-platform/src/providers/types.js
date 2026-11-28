@@ -25,9 +25,57 @@ const PROVIDER_META = {
     defaultPollMs: 90_000,
     isLocal: false,
   },
+  cursor: {
+    id: "cursor",
+    name: "Cursor",
+    shortName: "CUR",
+    accentColor: "#A78BFA",
+    defaultPollMs: 120_000,
+    isLocal: false,
+    supportsManualKey: true,
+    keyPlaceholder: "Cursor session/access token (optional)",
+  },
+  "github-copilot": {
+    id: "github-copilot",
+    name: "GitHub Copilot",
+    shortName: "COP",
+    accentColor: "#818CF8",
+    defaultPollMs: 120_000,
+    isLocal: false,
+    supportsManualKey: true,
+    keyPlaceholder: "gho_... token (optional if gh logged in)",
+  },
+  openrouter: {
+    id: "openrouter",
+    name: "OpenRouter",
+    shortName: "OR",
+    accentColor: "#F472B6",
+    defaultPollMs: 120_000,
+    isLocal: false,
+    supportsManualKey: true,
+    keyPlaceholder: "sk-or-v1-... OpenRouter API key",
+  },
+  gemini: {
+    id: "gemini",
+    name: "Gemini",
+    shortName: "GEM",
+    accentColor: "#60A5FA",
+    defaultPollMs: 120_000,
+    isLocal: false,
+    supportsManualKey: true,
+    keyPlaceholder: "AIza... GEMINI_API_KEY (optional if CLI OAuth)",
+  },
 };
 
-const PROVIDER_ORDER = ["antigravity", "claude-code", "codex"];
+const PROVIDER_ORDER = [
+  "antigravity",
+  "claude-code",
+  "codex",
+  "cursor",
+  "github-copilot",
+  "openrouter",
+  "gemini",
+];
 
 function clampFraction(val) {
   if (typeof val !== "number" || !Number.isFinite(val)) return 1.0;

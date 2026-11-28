@@ -108,6 +108,18 @@ function renderProviderIconSvg(providerId, size = 12) {
     }
     return `<svg class="provider-svg" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${petals.join("")}</svg>`;
   }
+  if (pid === "cursor") {
+    return `<svg class="provider-svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12,2.5 21,7.5 21,16.5 12,21.5 3,16.5 3,7.5"/><line x1="12" y1="2.5" x2="12" y2="12"/><line x1="12" y1="12" x2="21" y2="16.5"/><line x1="12" y1="12" x2="3" y2="16.5"/></svg>`;
+  }
+  if (pid === "github-copilot") {
+    return `<svg class="provider-svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="5.5"/><circle cx="9" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.7" fill="currentColor" stroke="none"/></svg>`;
+  }
+  if (pid === "openrouter") {
+    return `<svg class="provider-svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12 H12 L19 6 M12 12 L19 18"/><circle cx="5" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="19" cy="6" r="2.2" fill="currentColor" stroke="none"/><circle cx="19" cy="18" r="2.2" fill="currentColor" stroke="none"/></svg>`;
+  }
+  if (pid === "gemini") {
+    return `<svg class="provider-svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true"><path d="M12 2 C12.8 8.2 15.8 11.2 22 12 C15.8 12.8 12.8 15.8 12 22 C11.2 15.8 8.2 12.8 2 12 C8.2 11.2 11.2 8.2 12 2 Z"/></svg>`;
+  }
   // Official Google Antigravity arch glyph (from assets/antigravity-logo.svg)
   return `<svg class="provider-svg" viewBox="0 0 113 113" width="${size}" height="${size}" fill="currentColor" aria-hidden="true"><path d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"/></svg>`;
 }
@@ -140,7 +152,13 @@ function renderProviderTabs(enabledProviders, activeFilter, providerStatuses, is
           ? "rgba(255,255,255,0.35)"
           : meta.accentColor;
       const shortTab =
-        id === "claude-code" ? "Claude" : id === "codex" ? "Codex" : meta.name;
+        id === "claude-code"
+          ? "Claude"
+          : id === "codex"
+          ? "Codex"
+          : id === "github-copilot"
+          ? "Copilot"
+          : meta.name;
       return {
         id,
         label: shortTab,

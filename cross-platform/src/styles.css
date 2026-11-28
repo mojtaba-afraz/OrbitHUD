@@ -192,7 +192,13 @@ button:active {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
   border: 0.6px solid rgba(255, 255, 255, 0.12);
+  overflow-x: auto;
+  scrollbar-width: none;
   -webkit-app-region: no-drag;
+}
+
+.provider-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .provider-tabs.hidden,
@@ -201,13 +207,14 @@ button:active {
 }
 
 .provider-tab {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   height: 20px;
-  padding: 0 7px;
+  padding: 0 8px;
+  white-space: nowrap;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;

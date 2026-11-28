@@ -10,16 +10,40 @@ const {
   fetchCodexProvider,
   getCodexCredentialFingerprint,
 } = require("./codexProvider");
+const {
+  fetchCursorProvider,
+  getCursorCredentialFingerprint,
+} = require("./cursorProvider");
+const {
+  fetchGitHubCopilotProvider,
+  getCopilotCredentialFingerprint,
+} = require("./githubCopilotProvider");
+const {
+  fetchOpenRouterProvider,
+  getOpenRouterCredentialFingerprint,
+} = require("./openRouterProvider");
+const {
+  fetchGeminiProvider,
+  getGeminiCredentialFingerprint,
+} = require("./geminiProvider");
 
 const FETCHERS = {
   antigravity: fetchAntigravityProvider,
   "claude-code": fetchClaudeCodeProvider,
   codex: fetchCodexProvider,
+  cursor: fetchCursorProvider,
+  "github-copilot": fetchGitHubCopilotProvider,
+  openrouter: fetchOpenRouterProvider,
+  gemini: fetchGeminiProvider,
 };
 
 const FINGERPRINT_GETTERS = {
   "claude-code": getClaudeCredentialFingerprint,
   codex: getCodexCredentialFingerprint,
+  cursor: getCursorCredentialFingerprint,
+  "github-copilot": getCopilotCredentialFingerprint,
+  openrouter: getOpenRouterCredentialFingerprint,
+  gemini: getGeminiCredentialFingerprint,
 };
 
 function mergeProviderResults(resultsById, enabledProviders, nowMs = Date.now()) {

@@ -17,6 +17,7 @@ X86_64_BIN="$BUILD_DIR/$APP_NAME-x86_64"
 swiftc -O \
     -module-cache-path /tmp/swift-module-cache \
     -target arm64-apple-macosx13.0 \
+    -lsqlite3 \
     Sources/Core/*.swift \
     Sources/App/*.swift \
     -o "$ARM64_BIN"
@@ -24,6 +25,7 @@ swiftc -O \
 if swiftc -O \
     -module-cache-path /tmp/swift-module-cache \
     -target x86_64-apple-macosx13.0 \
+    -lsqlite3 \
     Sources/Core/*.swift \
     Sources/App/*.swift \
     -o "$X86_64_BIN" 2>/dev/null; then

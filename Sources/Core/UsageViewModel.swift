@@ -253,6 +253,19 @@ public final class UsageViewModel: ObservableObject {
         Task { await refreshNow(forceExternal: true) }
     }
 
+    public func saveManualProviderKey(_ key: String, for provider: QuotaProviderID) {
+        ProviderCredentialStore.saveKey(key, for: provider)
+        externalCache.removeValue(forKey: provider)
+        if !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !enabledProviders.contains(provider) {
+            enabledProviders.insert(provider)
+        }
+        Task { await refreshNow(forceExternal: true) }
+    }
+
+    public func hasManualProviderKey(for provider: QuotaProviderID) -> Bool {
+        ProviderCredentialStore.hasKey(for: provider)
+    }
+
     public func setProviderFilter(_ filter: String) {
         activeProviderFilter = filter
     }
@@ -295,6 +308,10 @@ public final class UsageViewModel: ObservableObject {
     private let quotaFetcher = LanguageServerQuotaFetcher()
     private let claudeFetcher = ClaudeCodeQuotaFetcher()
     private let codexFetcher = CodexQuotaFetcher()
+    private let cursorFetcher = CursorQuotaFetcher()
+    private let copilotFetcher = GitHubCopilotQuotaFetcher()
+    private let openRouterFetcher = OpenRouterQuotaFetcher()
+    private let geminiFetcher = GeminiQuotaFetcher()
     private let transcriptAggregator = TranscriptUsageAggregator()
     private let alertEvaluator = QuotaAlertEvaluator()
     private let burnRateTracker = QuotaBurnRateTracker()
@@ -545,8 +562,12 @@ public final class UsageViewModel: ObservableObject {
             home.appendingPathComponent(".gemini/antigravity/daemon"),
             home.appendingPathComponent(".gemini/antigravity-ide/daemon"),
             home.appendingPathComponent(".gemini/antigravity-cli/daemon"),
+            home.appendingPathComponent(".gemini"),
             home.appendingPathComponent(".claude"),
-            home.appendingPathComponent(".codex")
+            home.appendingPathComponent(".codex"),
+            home.appendingPathComponent(".config/gh"),
+            home.appendingPathComponent(".config/github-copilot"),
+            home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage")
         ]
 
         for dir in watchDirs {
@@ -636,6 +657,54 @@ public final class UsageViewModel: ObservableObject {
             return (res, currentFingerprint, false)
         }
 
+        let cursorTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+            guard activeProviders.contains(.cursor) else { return nil }
+            let currentFingerprint = self.cursorFetcher.credentialFingerprint()
+            let cached = await MainActor.run(body: { self.externalCache[.cursor] })
+            let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
+            if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
+                return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
+            }
+            let res = await self.cursorFetcher.fetchLiveQuota()
+            return (res, currentFingerprint, false)
+        }
+
+        let copilotTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+            guard activeProviders.contains(.githubCopilot) else { return nil }
+            let currentFingerprint = self.copilotFetcher.credentialFingerprint()
+            let cached = await MainActor.run(body: { self.externalCache[.githubCopilot] })
+            let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
+            if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
+                return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
+            }
+            let res = await self.copilotFetcher.fetchLiveQuota()
+            return (res, currentFingerprint, false)
+        }
+
+        let openRouterTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+            guard activeProviders.contains(.openRouter) else { return nil }
+            let currentFingerprint = self.openRouterFetcher.credentialFingerprint()
+            let cached = await MainActor.run(body: { self.externalCache[.openRouter] })
+            let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
+            if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
+                return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
+            }
+            let res = await self.openRouterFetcher.fetchLiveQuota()
+            return (res, currentFingerprint, false)
+        }
+
+        let geminiTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+            guard activeProviders.contains(.gemini) else { return nil }
+            let currentFingerprint = self.geminiFetcher.credentialFingerprint()
+            let cached = await MainActor.run(body: { self.externalCache[.gemini] })
+            let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
+            if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
+                return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
+            }
+            let res = await self.geminiFetcher.fetchLiveQuota()
+            return (res, currentFingerprint, false)
+        }
+
         let aggregator = self.transcriptAggregator
         let tokenUsageTask = Task.detached(priority: .utility) {
             aggregator.collectUsageSummary()
@@ -644,6 +713,10 @@ public final class UsageViewModel: ObservableObject {
         let agyResult = await agyTask.value
         let claudeOut = await claudeTask.value
         let codexOut = await codexTask.value
+        let cursorOut = await cursorTask.value
+        let copilotOut = await copilotTask.value
+        let openRouterOut = await openRouterTask.value
+        let geminiOut = await geminiTask.value
         let tokenUsage = await tokenUsageTask.value
 
         var mergedGroups: [QuotaGroup] = []
@@ -682,7 +755,15 @@ public final class UsageViewModel: ObservableObject {
             }
         }
 
-        for (pid, out) in [(QuotaProviderID.claudeCode, claudeOut), (QuotaProviderID.codex, codexOut)] {
+        let externalOutputs: [(QuotaProviderID, (result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?)] = [
+            (.claudeCode, claudeOut),
+            (.codex, codexOut),
+            (.cursor, cursorOut),
+            (.githubCopilot, copilotOut),
+            (.openRouter, openRouterOut),
+            (.gemini, geminiOut)
+        ]
+        for (pid, out) in externalOutputs {
             guard activeProviders.contains(pid), let out else { continue }
             let res = out.result
             var groupsToUse = res.groups

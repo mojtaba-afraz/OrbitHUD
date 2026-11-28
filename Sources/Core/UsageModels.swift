@@ -133,7 +133,12 @@ public struct QuotaBucket: Identifiable, Codable, Equatable {
             return "5h limit"
         case "daily":
             return "Daily limit"
+        case "monthly":
+            return "Monthly limit"
         default:
+            if window.contains("$") || window.lowercased().contains("active") || window.lowercased().contains("cap") {
+                return window
+            }
             return window.isEmpty ? displayName : "\(window) limit"
         }
     }
@@ -406,6 +411,36 @@ public struct AntigravityUsageSnapshot: Codable, Equatable {
                             subtitle: sub,
                             remainingFraction: bucket.remainingFraction,
                             category: "codex"
+                        )
+                    )
+                }
+            } else if group.providerId == "cursor" || group.providerId == "github-copilot" || group.providerId == "openrouter" || group.providerId == "gemini" {
+                let shortPrefix: String = {
+                    switch group.providerId {
+                    case "cursor": return "Cursor"
+                    case "github-copilot": return "Copilot"
+                    case "openrouter": return "OR"
+                    case "gemini": return "Gem CLI"
+                    default: return group.displayName
+                    }
+                }()
+                for bucket in group.buckets {
+                    let title = group.buckets.count > 1 ? "\(shortPrefix) \(bucket.displayName.split(separator: " ").first.map(String.init) ?? "")" : shortPrefix
+                    let sub: String
+                    if bucket.remainingPercentage < 100, let dur = bucket.formattedResetDuration(relativeTo: now) {
+                        sub = "↻ \(dur)"
+                    } else {
+                        sub = bucket.windowLabel
+                    }
+                    items.append(
+                        QuotaRingItem(
+                            id: bucket.id,
+                            groupId: group.id,
+                            providerId: group.providerId,
+                            title: title.trimmingCharacters(in: .whitespaces),
+                            subtitle: sub,
+                            remainingFraction: bucket.remainingFraction,
+                            category: group.providerId
                         )
                     )
                 }

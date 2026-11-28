@@ -11,6 +11,10 @@ public enum QuotaProviderID: String, CaseIterable, Codable, Identifiable, Hashab
     case antigravity = "antigravity"
     case claudeCode = "claude-code"
     case codex = "codex"
+    case cursor = "cursor"
+    case githubCopilot = "github-copilot"
+    case openRouter = "openrouter"
+    case gemini = "gemini"
 
     public var id: String { rawValue }
 
@@ -19,6 +23,10 @@ public enum QuotaProviderID: String, CaseIterable, Codable, Identifiable, Hashab
         case .antigravity: return "Antigravity"
         case .claudeCode: return "Claude Code"
         case .codex: return "Codex CLI"
+        case .cursor: return "Cursor"
+        case .githubCopilot: return "GitHub Copilot"
+        case .openRouter: return "OpenRouter"
+        case .gemini: return "Gemini"
         }
     }
 
@@ -27,6 +35,10 @@ public enum QuotaProviderID: String, CaseIterable, Codable, Identifiable, Hashab
         case .antigravity: return "Antigravity"
         case .claudeCode: return "Claude"
         case .codex: return "Codex"
+        case .cursor: return "Cursor"
+        case .githubCopilot: return "Copilot"
+        case .openRouter: return "OpenRouter"
+        case .gemini: return "Gemini"
         }
     }
 
@@ -35,6 +47,29 @@ public enum QuotaProviderID: String, CaseIterable, Codable, Identifiable, Hashab
         case .antigravity: return "AGY"
         case .claudeCode: return "CC"
         case .codex: return "CDX"
+        case .cursor: return "CUR"
+        case .githubCopilot: return "COP"
+        case .openRouter: return "OR"
+        case .gemini: return "GEM"
+        }
+    }
+
+    public var supportsManualKey: Bool {
+        switch self {
+        case .cursor, .githubCopilot, .openRouter, .gemini:
+            return true
+        case .antigravity, .claudeCode, .codex:
+            return false
+        }
+    }
+
+    public var keyPlaceholder: String {
+        switch self {
+        case .cursor: return "Cursor session/access token (optional)"
+        case .githubCopilot: return "gho_... token (optional if gh logged in)"
+        case .openRouter: return "sk-or-v1-... OpenRouter API key"
+        case .gemini: return "AIza... GEMINI_API_KEY (optional if CLI OAuth)"
+        default: return ""
         }
     }
 
@@ -42,6 +77,7 @@ public enum QuotaProviderID: String, CaseIterable, Codable, Identifiable, Hashab
         switch self {
         case .antigravity: return 20
         case .claudeCode, .codex: return 90
+        case .cursor, .githubCopilot, .openRouter, .gemini: return 120
         }
     }
 }

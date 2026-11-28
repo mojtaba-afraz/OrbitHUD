@@ -8,6 +8,13 @@ import AntigravityUsageCore
 /// at the top, followed by widget display controls.
 struct MenuBarControlView: View {
     @ObservedObject var viewModel: UsageViewModel
+    @State private var showKeyConfig: Bool = false
+    @State private var keyDrafts: [QuotaProviderID: String] = [:]
+
+    private let providerColumns = [
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8)
+    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -60,22 +67,82 @@ struct MenuBarControlView: View {
 
             // Multi-Provider Mode (Opt-in)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Providers")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundColor(.secondary)
+                HStack {
+                    Text("Providers")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button(showKeyConfig ? "Hide Keys" : "API Keys") {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            showKeyConfig.toggle()
+                        }
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                }
 
-                HStack(spacing: 10) {
+                LazyVGrid(columns: providerColumns, alignment: .leading, spacing: 5) {
                     ForEach(QuotaProviderID.allCases) { provider in
                         Toggle(
-                            provider.shortTabName,
                             isOn: Binding(
                                 get: { viewModel.enabledProviders.contains(provider) },
                                 set: { _ in viewModel.toggleProvider(provider) }
                             )
-                        )
-                        .font(.system(size: 11, design: .rounded))
+                        ) {
+                            HStack(spacing: 4) {
+                                ProviderLogoView(providerId: provider.rawValue, size: 10)
+                                Text(provider.displayName)
+                                    .font(.system(size: 10.5, design: .rounded))
+                                    .lineLimit(1)
+                            }
+                        }
                         .disabled(viewModel.enabledProviders.contains(provider) && viewModel.enabledProviders.count <= 1)
                     }
+                }
+
+                if showKeyConfig {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Optional Keys (Stored in macOS Keychain)")
+                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                            .foregroundColor(.secondary)
+
+                        ForEach(QuotaProviderID.allCases.filter(\.supportsManualKey)) { provider in
+                            HStack(spacing: 5) {
+                                SecureField(
+                                    viewModel.hasManualProviderKey(for: provider)
+                                        ? "\(provider.shortTabName): Saved in Keychain"
+                                        : provider.keyPlaceholder,
+                                    text: Binding(
+                                        get: { keyDrafts[provider] ?? "" },
+                                        set: { keyDrafts[provider] = $0 }
+                                    )
+                                )
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                                .font(.system(size: 10, design: .monospaced))
+
+                                Button("Save") {
+                                    let val = keyDrafts[provider] ?? ""
+                                    viewModel.saveManualProviderKey(val, for: provider)
+                                    keyDrafts[provider] = ""
+                                }
+                                .controlSize(.small)
+                                .disabled((keyDrafts[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                                if viewModel.hasManualProviderKey(for: provider) {
+                                    Button {
+                                        viewModel.saveManualProviderKey("", for: provider)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 9.5))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Remove saved \(provider.displayName) key")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 3)
                 }
             }
 
