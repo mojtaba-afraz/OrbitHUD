@@ -528,4 +528,122 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertEqual(evaluator.evaluate(groups: makeGroups(pct: 10), config: noResetCfg).count, 1)
         XCTAssertTrue(evaluator.evaluate(groups: makeGroups(pct: 100), config: noResetCfg).isEmpty)
     }
+
+    // MARK: - RefreshIntervalPreset (#2)
+
+    func testRefreshIntervalPresetSanitizationAndExternalPollFloor() {
+        XCTAssertEqual(RefreshIntervalPreset.allSeconds, [15, 30, 60, 120, 300])
+        XCTAssertEqual(RefreshIntervalPreset.sanitized(15), 15)
+        XCTAssertEqual(RefreshIntervalPreset.sanitized(120), 120)
+        XCTAssertEqual(RefreshIntervalPreset.sanitized(300), 300)
+        XCTAssertEqual(RefreshIntervalPreset.sanitized(0), 30)
+        XCTAssertEqual(RefreshIntervalPreset.sanitized(42), 30)
+
+        XCTAssertEqual(RefreshIntervalPreset.seconds15.label, "15s")
+        XCTAssertEqual(RefreshIntervalPreset.minutes2.label, "2m")
+        XCTAssertEqual(RefreshIntervalPreset.minutes5.label, "5m")
+
+        // External providers keep their 90s floor at fast intervals, and honor slower 2m/5m intervals
+        XCTAssertEqual(RefreshIntervalPreset.effectiveExternalPollInterval(baseInterval: 90, userIntervalSeconds: 15), 90)
+        XCTAssertEqual(RefreshIntervalPreset.effectiveExternalPollInterval(baseInterval: 90, userIntervalSeconds: 60), 90)
+        XCTAssertEqual(RefreshIntervalPreset.effectiveExternalPollInterval(baseInterval: 90, userIntervalSeconds: 120), 120)
+        XCTAssertEqual(RefreshIntervalPreset.effectiveExternalPollInterval(baseInterval: 90, userIntervalSeconds: 300), 300)
+    }
+
+    // MARK: - PrimaryQuotaResolver (#3)
+
+    func testPrimaryQuotaResolverAutoLowestAndPinned() {
+        let groups: [QuotaGroup] = [
+            QuotaGroup(
+                id: "antigravity::gemini",
+                providerId: "antigravity",
+                displayName: "Gemini Models",
+                buckets: [
+                    QuotaBucket(id: "gemini-weekly", displayName: "Weekly", window: "weekly", remainingFraction: 0.70),
+                    QuotaBucket(id: "gemini-5h", displayName: "5h", window: "5h", remainingFraction: 0.55)
+                ]
+            ),
+            QuotaGroup(
+                id: "claude-code::primary",
+                providerId: "claude-code",
+                displayName: "Claude Code",
+                buckets: [
+                    QuotaBucket(id: "cc-weekly", displayName: "Weekly", window: "weekly", remainingFraction: 0.30),
+                    QuotaBucket(id: "cc-5h", displayName: "5h", window: "5h", remainingFraction: 0.30)
+                ]
+            )
+        ]
+
+        let allProviders: Set<QuotaProviderID> = [.antigravity, .claudeCode]
+
+        // Auto Lowest picks 30% and breaks ties in favor of 5h over weekly
+        let auto = PrimaryQuotaResolver.resolve(
+            groups: groups,
+            selection: .autoLowest,
+            enabledProviders: allProviders,
+            hiddenGroupIds: []
+        )
+        XCTAssertEqual(auto?.percentage, 30)
+        XCTAssertEqual(auto?.bucketKey, "claude-code::primary::cc-5h")
+        XCTAssertEqual(auto?.isPinned, false)
+        XCTAssertEqual(auto?.isFallback, false)
+
+        // Respects hidden groups in Auto Lowest
+        let autoHidden = PrimaryQuotaResolver.resolve(
+            groups: groups,
+            selection: .autoLowest,
+            enabledProviders: allProviders,
+            hiddenGroupIds: ["claude-code::primary"]
+        )
+        XCTAssertEqual(autoHidden?.percentage, 55)
+        XCTAssertEqual(autoHidden?.bucketKey, "antigravity::gemini::gemini-5h")
+
+        // Pinned bucket resolves exact choice even when higher than another bucket
+        let pinnedSel = PrimaryQuotaSelection(storageValue: "pinned:antigravity::gemini::gemini-weekly")
+        let pinned = PrimaryQuotaResolver.resolve(
+            groups: groups,
+            selection: pinnedSel,
+            enabledProviders: allProviders,
+            hiddenGroupIds: []
+        )
+        XCTAssertEqual(pinned?.percentage, 70)
+        XCTAssertEqual(pinned?.isPinned, true)
+        XCTAssertEqual(pinned?.isFallback, false)
+
+        // Missing pinned bucket gracefully falls back to auto lowest without crashing
+        let missingPinned = PrimaryQuotaResolver.resolve(
+            groups: groups,
+            selection: .pinned(bucketKey: "codex::primary::codex-5h"),
+            enabledProviders: allProviders,
+            hiddenGroupIds: []
+        )
+        XCTAssertEqual(missingPinned?.percentage, 30)
+        XCTAssertEqual(missingPinned?.isPinned, false)
+        XCTAssertEqual(missingPinned?.isFallback, true)
+
+        // Available options list includes multi-provider badges
+        let options = PrimaryQuotaResolver.availableOptions(groups: groups, enabledProviders: allProviders)
+        XCTAssertEqual(options.count, 4)
+        XCTAssertTrue(options.contains { $0.label.contains("[AGY]") && $0.label.contains("5h") })
+        XCTAssertTrue(options.contains { $0.label.contains("[CC]") && $0.label.contains("5h") })
+    }
+
+    // MARK: - GlobalHotkeyPreset (#5)
+
+    func testGlobalHotkeyPresetsAndSanitization() {
+        XCTAssertEqual(GlobalHotkeyPreset.defaultPreset(for: .toggleVisibility), .optionShiftO)
+        XCTAssertEqual(GlobalHotkeyPreset.defaultPreset(for: .toggleCompactLayout), .optionShiftP)
+
+        XCTAssertEqual(GlobalHotkeyPreset.sanitized("ctrl+alt+o", for: .toggleVisibility), .controlOptionO)
+        XCTAssertEqual(GlobalHotkeyPreset.sanitized("off", for: .toggleVisibility), .off)
+        // Cross-action preset falls back to action's default
+        XCTAssertEqual(GlobalHotkeyPreset.sanitized("alt+shift+p", for: .toggleVisibility), .optionShiftO)
+        XCTAssertEqual(GlobalHotkeyPreset.sanitized("invalid", for: .toggleCompactLayout), .optionShiftP)
+
+        XCTAssertNil(GlobalHotkeyPreset.off.keyName)
+        XCTAssertEqual(GlobalHotkeyPreset.optionShiftO.keyName, .o)
+        XCTAssertEqual(GlobalHotkeyPreset.optionShiftO.modifiers, [.option, .shift])
+        XCTAssertEqual(GlobalHotkeyPreset.commandShiftP.keyName, .p)
+        XCTAssertEqual(GlobalHotkeyPreset.commandShiftP.modifiers, [.command, .shift])
+    }
 }

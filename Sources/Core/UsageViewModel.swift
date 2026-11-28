@@ -8,7 +8,20 @@ public final class UsageViewModel: ObservableObject {
     @Published public var displayMode: WidgetDisplayMode {
         didSet {
             UserDefaults.standard.set(displayMode.rawValue, forKey: "displayMode_v3")
+            if displayMode != .menuBarOnly {
+                lastVisibleDisplayMode = displayMode
+                if isHudHiddenByHotkey {
+                    isHudHiddenByHotkey = false
+                }
+            }
             onWindowConfigChanged?()
+        }
+    }
+    @Published public var isHudHiddenByHotkey: Bool = false {
+        didSet {
+            if oldValue != isHudHiddenByHotkey {
+                onWindowConfigChanged?()
+            }
         }
     }
     /// False = Wide 1x4 iOS widget, True = Square 2x2 iOS widget
@@ -32,10 +45,33 @@ public final class UsageViewModel: ObservableObject {
     }
     @Published public var refreshIntervalSeconds: Int {
         didSet {
-            UserDefaults.standard.set(refreshIntervalSeconds, forKey: "refreshIntervalSeconds")
-            restartTimer()
+            let clean = RefreshIntervalPreset.sanitized(refreshIntervalSeconds)
+            if clean != refreshIntervalSeconds {
+                refreshIntervalSeconds = clean
+                return
+            }
+            UserDefaults.standard.set(clean, forKey: "refreshIntervalSeconds")
+            updateAdaptivePollingInterval()
         }
     }
+    @Published public var primaryQuotaSelection: PrimaryQuotaSelection {
+        didSet {
+            UserDefaults.standard.set(primaryQuotaSelection.storageValue, forKey: "primaryQuotaSelection_v1")
+        }
+    }
+    @Published public var toggleVisibilityHotkey: GlobalHotkeyPreset {
+        didSet {
+            UserDefaults.standard.set(toggleVisibilityHotkey.rawValue, forKey: GlobalHotkeyAction.toggleVisibility.userDefaultsKey)
+            onHotkeysConfigChanged?()
+        }
+    }
+    @Published public var toggleCompactHotkey: GlobalHotkeyPreset {
+        didSet {
+            UserDefaults.standard.set(toggleCompactHotkey.rawValue, forKey: GlobalHotkeyAction.toggleCompactLayout.userDefaultsKey)
+            onHotkeysConfigChanged?()
+        }
+    }
+    @Published public var hotkeyStatuses: [GlobalHotkeyAction: GlobalHotkeyStatus] = [:]
     @Published public var hiddenGroupIds: Set<String> {
         didSet {
             UserDefaults.standard.set(Array(hiddenGroupIds), forKey: "hiddenGroupIds_v1")
@@ -106,6 +142,46 @@ public final class UsageViewModel: ObservableObject {
     public var onRequestAppTerminate: (() -> Void)?
     public var onQuotaAlertsEnabled: (() -> Void)?
     public var onQuotaAlertsTriggered: (([QuotaAlertEvent]) -> Void)?
+    public var onHotkeysConfigChanged: (() -> Void)?
+
+    public var resolvedPrimaryQuota: ResolvedPrimaryQuota? {
+        PrimaryQuotaResolver.resolve(
+            groups: snapshot.quotaGroups,
+            selection: primaryQuotaSelection,
+            enabledProviders: enabledProviders,
+            hiddenGroupIds: hiddenGroupIds
+        )
+    }
+
+    public var primaryQuotaOptions: [PrimaryQuotaOption] {
+        PrimaryQuotaResolver.availableOptions(
+            groups: snapshot.quotaGroups,
+            enabledProviders: enabledProviders
+        )
+    }
+
+    public var currentHotkeyBindings: [GlobalHotkeyAction: GlobalHotkeyPreset] {
+        [
+            .toggleVisibility: toggleVisibilityHotkey,
+            .toggleCompactLayout: toggleCompactHotkey
+        ]
+    }
+
+    public func toggleHUDVisibilityByHotkey() {
+        if displayMode == .menuBarOnly {
+            isHudHiddenByHotkey = false
+            displayMode = lastVisibleDisplayMode == .menuBarOnly ? .floatingHUD : lastVisibleDisplayMode
+        } else {
+            isHudHiddenByHotkey.toggle()
+        }
+    }
+
+    public func toggleCompactLayoutByHotkey() {
+        isCompactMode.toggle()
+        if isHudHiddenByHotkey {
+            isHudHiddenByHotkey = false
+        }
+    }
 
     public var orderedEnabledProviders: [QuotaProviderID] {
         QuotaProviderID.allCases.filter { enabledProviders.contains($0) }
@@ -214,6 +290,7 @@ public final class UsageViewModel: ObservableObject {
     private var initialUpdateCheckWorkItem: DispatchWorkItem?
     private var latestAvailableUpdate: UpdateReleaseInfo?
     private var activeTimerInterval: TimeInterval = 0
+    private var lastVisibleDisplayMode: WidgetDisplayMode = .floatingHUD
     private var consecutiveAgyDisconnects: Int = 0
     private var pendingRefresh: Bool = false
     private var pendingForceExternal: Bool = false
@@ -225,12 +302,24 @@ public final class UsageViewModel: ObservableObject {
         let savedMode = UserDefaults.standard.string(forKey: "displayMode_v3")
             .flatMap(WidgetDisplayMode.init(rawValue:)) ?? .floatingHUD
         self.displayMode = savedMode
+        self.lastVisibleDisplayMode = savedMode == .menuBarOnly ? .floatingHUD : savedMode
         self.isCompactMode = UserDefaults.standard.bool(forKey: "isCompactMode_v3")
         self.isDesktopPositionLocked = UserDefaults.standard.bool(forKey: "isDesktopPositionLocked_v3")
         let savedOpacity = UserDefaults.standard.double(forKey: "windowOpacity")
         self.windowOpacity = savedOpacity > 0.2 ? savedOpacity : 0.96
         let savedInterval = UserDefaults.standard.integer(forKey: "refreshIntervalSeconds")
-        self.refreshIntervalSeconds = savedInterval >= 10 ? savedInterval : 30
+        self.refreshIntervalSeconds = RefreshIntervalPreset.sanitized(savedInterval)
+        self.primaryQuotaSelection = PrimaryQuotaSelection(
+            storageValue: UserDefaults.standard.string(forKey: "primaryQuotaSelection_v1")
+        )
+        self.toggleVisibilityHotkey = GlobalHotkeyPreset.sanitized(
+            UserDefaults.standard.string(forKey: GlobalHotkeyAction.toggleVisibility.userDefaultsKey),
+            for: .toggleVisibility
+        )
+        self.toggleCompactHotkey = GlobalHotkeyPreset.sanitized(
+            UserDefaults.standard.string(forKey: GlobalHotkeyAction.toggleCompactLayout.userDefaultsKey),
+            for: .toggleCompactLayout
+        )
         let savedHidden = UserDefaults.standard.stringArray(forKey: "hiddenGroupIds_v1") ?? []
         self.hiddenGroupIds = Set(savedHidden)
         let savedProvidersRaw = UserDefaults.standard.stringArray(forKey: "enabledProviders_v1") ?? [QuotaProviderID.antigravity.rawValue]
@@ -588,7 +677,12 @@ public final class UsageViewModel: ObservableObject {
                    prev.credentialFingerprint == out.fingerprint, !prev.groups.isEmpty {
                     groupsToUse = prev.groups
                 }
-                let backoff = res.retryAfterSeconds > 0 ? res.retryAfterSeconds : pid.defaultPollInterval
+                let backoff = res.retryAfterSeconds > 0
+                    ? res.retryAfterSeconds
+                    : RefreshIntervalPreset.effectiveExternalPollInterval(
+                        baseInterval: pid.defaultPollInterval,
+                        userIntervalSeconds: self.refreshIntervalSeconds
+                    )
                 externalCache[pid] = (groupsToUse, res.status, Date().addingTimeInterval(backoff), out.fingerprint)
             }
             newStatuses[pid] = res.status

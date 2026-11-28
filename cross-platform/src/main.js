@@ -6,6 +6,7 @@ const {
   Tray,
   Menu,
   Notification,
+  globalShortcut,
   ipcMain,
   screen,
   nativeImage,
@@ -27,6 +28,22 @@ const {
 } = require("./autoUpdater");
 const { resolveWindowPosition } = require("./windowBounds");
 const { QuotaAlertEvaluator, THRESHOLD_PRESETS } = require("./quotaAlerts");
+const {
+  AUTO_LOWEST_SELECTION,
+  REFRESH_INTERVAL_PRESETS,
+  DEFAULT_REFRESH_INTERVAL_SECONDS,
+  sanitizeRefreshIntervalSeconds,
+  sanitizePrimaryQuotaSelection,
+  listPrimaryQuotaOptions,
+  resolvePrimaryQuota,
+} = require("./primaryQuota");
+const {
+  HOTKEY_PRESETS,
+  DEFAULT_HOTKEYS,
+  sanitizeHotkeyPreset,
+  getHotkeyMeta,
+  registerGlobalHotkeys,
+} = require("./hotkeys");
 
 const providerManager = new ProviderManager();
 const quotaAlertEvaluator = new QuotaAlertEvaluator();
@@ -42,6 +59,11 @@ let pendingQuotaForce = false;
 let consecutiveAgyDisconnects = 0;
 const fsWatchers = [];
 let watcherDebounceTimer = null;
+let isWindowHiddenByHotkey = false;
+let hotkeyStatuses = {
+  toggleVisibility: "disabled",
+  toggleCompactLayout: "disabled",
+};
 
 let updateState = {
   status: "idle", // "idle" | "checking" | "available" | "downloading" | "installing" | "error"
@@ -71,6 +93,10 @@ const DEFAULT_STATE = {
   enabledProviders: ["antigravity"],
   activeProviderFilter: "all",
   hiddenGroupIds: [],
+  refreshIntervalSeconds: DEFAULT_REFRESH_INTERVAL_SECONDS,
+  primaryQuotaSelection: AUTO_LOWEST_SELECTION,
+  hotkeyToggleVisibility: DEFAULT_HOTKEYS.toggleVisibility,
+  hotkeyToggleCompact: DEFAULT_HOTKEYS.toggleCompactLayout,
   alertsEnabled: false,
   lowQuotaThreshold: 20,
   notifyOnReset: true,
@@ -100,6 +126,20 @@ function loadState() {
     ) {
       merged.activeProviderFilter = "all";
     }
+    merged.refreshIntervalSeconds = sanitizeRefreshIntervalSeconds(
+      merged.refreshIntervalSeconds
+    );
+    merged.primaryQuotaSelection = sanitizePrimaryQuotaSelection(
+      merged.primaryQuotaSelection
+    );
+    merged.hotkeyToggleVisibility = sanitizeHotkeyPreset(
+      "toggleVisibility",
+      merged.hotkeyToggleVisibility
+    );
+    merged.hotkeyToggleCompact = sanitizeHotkeyPreset(
+      "toggleCompactLayout",
+      merged.hotkeyToggleCompact
+    );
     merged.alertsEnabled = Boolean(merged.alertsEnabled);
     merged.lowQuotaThreshold = THRESHOLD_PRESETS.includes(merged.lowQuotaThreshold)
       ? merged.lowQuotaThreshold
@@ -629,7 +669,48 @@ function updateAdaptivePolling(providerStatuses) {
     const st = statuses[pid]?.status;
     return st === "auth_required" || st === "disconnected";
   });
-  scheduleRefreshTimer(needsFastRecovery ? 3000 : 20000);
+  const baseIntervalMs = sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds) * 1000;
+  scheduleRefreshTimer(needsFastRecovery ? 3000 : baseIntervalMs);
+}
+
+function toggleWindowVisibilityByHotkey() {
+  if (!widgetWindow || widgetWindow.isDestroyed()) return;
+  if (widgetWindow.isVisible()) {
+    isWindowHiddenByHotkey = true;
+    widgetWindow.hide();
+  } else {
+    isWindowHiddenByHotkey = false;
+    widgetWindow.showInactive();
+  }
+  updateTrayMenu();
+}
+
+function toggleCompactByHotkey() {
+  state.compact = !state.compact;
+  measuredBentoHeight = null;
+  saveState();
+  applyWindowMode();
+  sendStateToRenderer();
+  if (widgetWindow && !widgetWindow.isDestroyed() && !widgetWindow.isVisible()) {
+    isWindowHiddenByHotkey = false;
+    widgetWindow.showInactive();
+    updateTrayMenu();
+  }
+}
+
+function applyGlobalHotkeys() {
+  hotkeyStatuses = registerGlobalHotkeys(
+    globalShortcut,
+    {
+      toggleVisibility: state.hotkeyToggleVisibility,
+      toggleCompactLayout: state.hotkeyToggleCompact,
+    },
+    {
+      toggleVisibility: toggleWindowVisibilityByHotkey,
+      toggleCompactLayout: toggleCompactByHotkey,
+    }
+  );
+  updateTrayMenu();
 }
 
 function setupAuthAndDaemonWatchers() {
@@ -689,7 +770,10 @@ async function refreshQuota(force = false) {
 
       const prevCount = state.lastQuotaData?.groups?.length || 0;
       const prevStatusKey = JSON.stringify(state.lastQuotaData?.providerStatuses || {});
-      const merged = await providerManager.refresh(state.enabledProviders, { force: nextForce });
+      const merged = await providerManager.refresh(state.enabledProviders, {
+        force: nextForce,
+        userPollMs: sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds) * 1000,
+      });
       if (merged) {
         const agyStatus = merged.providerStatuses?.antigravity?.status;
         if (state.enabledProviders.includes("antigravity")) {
@@ -832,10 +916,103 @@ function buildControlMenuTemplate() {
         ]
       : [{ label: "No models detected yet", enabled: false }];
 
+  const resolvedPrimary = resolvePrimaryQuota(
+    allGroups,
+    state.primaryQuotaSelection,
+    state.enabledProviders,
+    state.hiddenGroupIds
+  );
+  const primaryOptions = listPrimaryQuotaOptions(allGroups, state.enabledProviders);
+  const primaryMetricSubmenu = [
+    {
+      label: "Auto (Lowest)",
+      type: "radio",
+      checked: state.primaryQuotaSelection === AUTO_LOWEST_SELECTION,
+      click: () => {
+        state.primaryQuotaSelection = AUTO_LOWEST_SELECTION;
+        saveState();
+        updateTrayMenu();
+      },
+    },
+    ...(primaryOptions.length > 0 ? [{ type: "separator" }] : []),
+    ...primaryOptions.map((opt) => ({
+      label: opt.label,
+      type: "radio",
+      checked: state.primaryQuotaSelection === opt.id,
+      click: () => {
+        state.primaryQuotaSelection = opt.id;
+        saveState();
+        updateTrayMenu();
+      },
+    })),
+  ];
+
+  const refreshIntervalSubmenu = REFRESH_INTERVAL_PRESETS.map((preset) => ({
+    label: preset.label,
+    type: "radio",
+    checked: state.refreshIntervalSeconds === preset.seconds,
+    click: () => {
+      state.refreshIntervalSeconds = preset.seconds;
+      saveState();
+      updateAdaptivePolling(state.lastQuotaData?.providerStatuses);
+      sendStateToRenderer();
+      updateTrayMenu();
+    },
+  }));
+
+  const visHotkeyMeta = getHotkeyMeta("toggleVisibility", state.hotkeyToggleVisibility);
+  const compactHotkeyMeta = getHotkeyMeta("toggleCompactLayout", state.hotkeyToggleCompact);
+  const hotkeysSubmenu = [
+    {
+      label:
+        hotkeyStatuses.toggleVisibility === "conflict"
+          ? `Show / Hide HUD (${visHotkeyMeta.label} — In use)`
+          : `Show / Hide HUD (${visHotkeyMeta.label})`,
+      submenu: HOTKEY_PRESETS.toggleVisibility.map((preset) => ({
+        label: preset.label,
+        type: "radio",
+        checked: state.hotkeyToggleVisibility === preset.id,
+        click: () => {
+          state.hotkeyToggleVisibility = preset.id;
+          saveState();
+          applyGlobalHotkeys();
+        },
+      })),
+    },
+    {
+      label:
+        hotkeyStatuses.toggleCompactLayout === "conflict"
+          ? `Compact Pill Layout (${compactHotkeyMeta.label} — In use)`
+          : `Compact Pill Layout (${compactHotkeyMeta.label})`,
+      submenu: HOTKEY_PRESETS.toggleCompactLayout.map((preset) => ({
+        label: preset.label,
+        type: "radio",
+        checked: state.hotkeyToggleCompact === preset.id,
+        click: () => {
+          state.hotkeyToggleCompact = preset.id;
+          saveState();
+          applyGlobalHotkeys();
+        },
+      })),
+    },
+  ];
+
+  const headerLabel = resolvedPrimary
+    ? `OrbitHUD · ${resolvedPrimary.shortTitle}: ${resolvedPrimary.percentage}%`
+    : "OrbitHUD — AI Usage HUD";
+
+  const isVisibleNow =
+    widgetWindow && !widgetWindow.isDestroyed() ? widgetWindow.isVisible() : !isWindowHiddenByHotkey;
+
   return [
-    { label: "OrbitHUD — AI Usage HUD", enabled: false },
+    { label: headerLabel, enabled: false },
     { type: "separator" },
     ...summaryLines,
+    { type: "separator" },
+    {
+      label: `${isVisibleNow ? "Hide HUD" : "Show HUD"}${visHotkeyMeta.accelerator ? ` (${visHotkeyMeta.label})` : ""}`,
+      click: () => toggleWindowVisibilityByHotkey(),
+    },
     { type: "separator" },
     {
       label: "Providers",
@@ -844,6 +1021,18 @@ function buildControlMenuTemplate() {
     {
       label: "Visible Models",
       submenu: visibleModelsSubmenu,
+    },
+    {
+      label: "Tray Primary Metric",
+      submenu: primaryMetricSubmenu,
+    },
+    {
+      label: "Refresh Interval",
+      submenu: refreshIntervalSubmenu,
+    },
+    {
+      label: "Global Shortcuts",
+      submenu: hotkeysSubmenu,
     },
     { type: "separator" },
     {
@@ -1008,7 +1197,27 @@ function createTrayIcon() {
 }
 
 function updateTrayMenu() {
-  if (!tray) return;
+  if (!tray || tray.isDestroyed()) return;
+  const resolvedPrimary = resolvePrimaryQuota(
+    state.lastQuotaData?.groups || [],
+    state.primaryQuotaSelection,
+    state.enabledProviders,
+    state.hiddenGroupIds
+  );
+  if (resolvedPrimary) {
+    const modeTag = resolvedPrimary.isPinned ? "Pinned" : "Auto Lowest";
+    tray.setToolTip(
+      `OrbitHUD — ${resolvedPrimary.fullLabel}: ${resolvedPrimary.percentage}% (${modeTag})`
+    );
+    if (process.platform === "darwin" && typeof tray.setTitle === "function") {
+      tray.setTitle(`${resolvedPrimary.percentage}%`);
+    }
+  } else {
+    tray.setToolTip("OrbitHUD — AI Usage & Quota HUD");
+    if (process.platform === "darwin" && typeof tray.setTitle === "function") {
+      tray.setTitle("");
+    }
+  }
   const menu = Menu.buildFromTemplate(buildControlMenuTemplate());
   tray.setContextMenu(menu);
 }
@@ -1103,12 +1312,21 @@ app.whenReady().then(() => {
   screen.on("display-removed", ensureWidgetOnScreen);
   screen.on("display-metrics-changed", ensureWidgetOnScreen);
   setupAuthAndDaemonWatchers();
-  scheduleRefreshTimer(20000);
+  applyGlobalHotkeys();
+  scheduleRefreshTimer(sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds) * 1000);
   setTimeout(() => runUpdateCheck(false), 5000);
   updateCheckTimer = setInterval(
     () => runUpdateCheck(false),
     4 * 60 * 60 * 1000
   );
+});
+
+app.on("will-quit", () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
 });
 
 app.on("before-quit", () => {

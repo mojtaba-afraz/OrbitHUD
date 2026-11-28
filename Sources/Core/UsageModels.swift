@@ -1,5 +1,43 @@
 import Foundation
 
+public enum RefreshIntervalPreset: Int, CaseIterable, Codable, Identifiable {
+    case seconds15 = 15
+    case seconds30 = 30
+    case seconds60 = 60
+    case minutes2 = 120
+    case minutes5 = 300
+
+    public var id: Int { rawValue }
+
+    public static let defaultSeconds: Int = 30
+    public static let allSeconds: [Int] = allCases.map(\.rawValue)
+
+    public var label: String {
+        switch self {
+        case .seconds15: return "15s"
+        case .seconds30: return "30s"
+        case .seconds60: return "60s"
+        case .minutes2: return "2m"
+        case .minutes5: return "5m"
+        }
+    }
+
+    public static func sanitized(_ seconds: Int) -> Int {
+        if let exact = RefreshIntervalPreset(rawValue: seconds) {
+            return exact.rawValue
+        }
+        return defaultSeconds
+    }
+
+    /// Respects user's slower intervals (e.g. 2m, 5m) while protecting external OAuth APIs from excessive polling.
+    public static func effectiveExternalPollInterval(
+        baseInterval: TimeInterval,
+        userIntervalSeconds: Int
+    ) -> TimeInterval {
+        max(baseInterval, TimeInterval(sanitized(userIntervalSeconds)))
+    }
+}
+
 public enum WidgetDisplayMode: String, CaseIterable, Codable, Identifiable {
     case floatingHUD = "floating"
     case desktopPinned = "desktop"

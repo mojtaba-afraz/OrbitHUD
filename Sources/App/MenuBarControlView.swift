@@ -127,6 +127,103 @@ struct MenuBarControlView: View {
                     .frame(width: 155)
                 }
 
+                if viewModel.isHudHiddenByHotkey {
+                    HStack {
+                        Text("HUD hidden via shortcut")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("Show HUD") {
+                            viewModel.toggleHUDVisibilityByHotkey()
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    }
+                }
+
+                HStack {
+                    Text("Refresh Interval")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Picker("Refresh Interval", selection: $viewModel.refreshIntervalSeconds) {
+                        ForEach(RefreshIntervalPreset.allCases) { preset in
+                            Text(preset.label).tag(preset.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 155)
+                }
+
+                HStack {
+                    Text("Menu Bar Metric")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Picker(
+                        "Menu Bar Metric",
+                        selection: Binding(
+                            get: { viewModel.primaryQuotaSelection.storageValue },
+                            set: { viewModel.primaryQuotaSelection = PrimaryQuotaSelection(storageValue: $0) }
+                        )
+                    ) {
+                        Text("Auto (Lowest)").tag(PrimaryQuotaSelection.autoLowestStorageValue)
+                        ForEach(viewModel.primaryQuotaOptions) { option in
+                            Text(option.label).tag(option.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 155)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Global Shortcuts")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary)
+
+                    HStack(spacing: 6) {
+                        Text("Show / Hide")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(.secondary)
+                        if viewModel.hotkeyStatuses[.toggleVisibility] == .conflict {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(Color(red: 0.98, green: 0.72, blue: 0.22))
+                                .help("Shortcut already in use by another app")
+                        }
+                        Spacer()
+                        Picker("Show / Hide HUD", selection: $viewModel.toggleVisibilityHotkey) {
+                            ForEach(GlobalHotkeyPreset.presets(for: .toggleVisibility)) { preset in
+                                Text(preset.displayLabel).tag(preset)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 96)
+                        .controlSize(.small)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("Compact Pill")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(.secondary)
+                        if viewModel.hotkeyStatuses[.toggleCompactLayout] == .conflict {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(Color(red: 0.98, green: 0.72, blue: 0.22))
+                                .help("Shortcut already in use by another app")
+                        }
+                        Spacer()
+                        Picker("Toggle Compact Pill", selection: $viewModel.toggleCompactHotkey) {
+                            ForEach(GlobalHotkeyPreset.presets(for: .toggleCompactLayout)) { preset in
+                                Text(preset.displayLabel).tag(preset)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 96)
+                        .controlSize(.small)
+                    }
+                }
+
                 HStack(spacing: 14) {
                     Toggle("Compact Pill", isOn: $viewModel.isCompactMode)
                         .font(.system(size: 11, design: .rounded))

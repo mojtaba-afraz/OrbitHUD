@@ -135,6 +135,7 @@ final class WidgetWindowManager {
 
     func applyConfiguration() {
         let targetSize = UsageWidgetLayout.targetSize(for: viewModel)
+        let allowVisibleHUD = !viewModel.isHudHiddenByHotkey
 
         // 1. Desktop Pinned Widget Window (just below normal app windows so it stays on desktop & accepts mouse drags)
         if let desktopPanel {
@@ -145,7 +146,7 @@ final class WidgetWindowManager {
             desktopPanel.isDraggingEnabled = !viewModel.isDesktopPositionLocked
             resizePanelIfNeeded(desktopPanel, to: targetSize)
 
-            if viewModel.displayMode == .desktopPinned || viewModel.displayMode == .both {
+            if allowVisibleHUD && (viewModel.displayMode == .desktopPinned || viewModel.displayMode == .both) {
                 desktopPanel.orderFrontRegardless()
             } else {
                 desktopPanel.orderOut(nil)
@@ -160,7 +161,7 @@ final class WidgetWindowManager {
             floatingPanel.isDraggingEnabled = true
             resizePanelIfNeeded(floatingPanel, to: targetSize)
 
-            if viewModel.displayMode == .floatingHUD || viewModel.displayMode == .both {
+            if allowVisibleHUD && (viewModel.displayMode == .floatingHUD || viewModel.displayMode == .both) {
                 floatingPanel.orderFrontRegardless()
             } else {
                 floatingPanel.orderOut(nil)

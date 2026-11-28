@@ -64,6 +64,10 @@ class ProviderManager {
 
   async refresh(enabledProviders = ["antigravity"], options = {}) {
     const force = Boolean(options.force);
+    const userPollMs =
+      typeof options.userPollMs === "number" && options.userPollMs >= 5000
+        ? options.userPollMs
+        : null;
     const now = Date.now();
     const activeIds = PROVIDER_ORDER.filter((id) => enabledProviders.includes(id));
 
@@ -73,8 +77,11 @@ class ProviderManager {
         if (!fetcher) return;
 
         const cached = this.cache.get(id);
-        const pollMs = PROVIDER_META[id]?.defaultPollMs || 60_000;
+        const basePollMs = PROVIDER_META[id]?.defaultPollMs || 60_000;
         const isLocal = Boolean(PROVIDER_META[id]?.isLocal);
+        const pollMs = isLocal
+          ? userPollMs || basePollMs
+          : Math.max(basePollMs, userPollMs || 0);
         const fpGetter = this.fingerprintGetters[id];
         const currentFingerprint = typeof fpGetter === "function" ? fpGetter() : undefined;
         const credentialsChanged =

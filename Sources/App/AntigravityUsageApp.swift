@@ -131,10 +131,26 @@ struct OrbitHUDSparkleCoreShape: Shape {
 struct MenuBarLiveLabelView: View {
     @ObservedObject var viewModel: UsageViewModel
 
+    private var resolvedPrimary: ResolvedPrimaryQuota? {
+        viewModel.resolvedPrimaryQuota
+    }
+
+    private var displayPercentage: Int? {
+        resolvedPrimary?.percentage ?? viewModel.snapshot.primaryQuotaPercentage
+    }
+
+    private var helpText: String {
+        if let primary = resolvedPrimary {
+            let modeTag = primary.isPinned ? "Pinned" : "Auto Lowest"
+            return "OrbitHUD · \(primary.fullLabel): \(primary.percentage)% (\(modeTag))"
+        }
+        return "OrbitHUD"
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             Image(nsImage: OrbitHUDOfficialLogo.menuBarImage)
-            if let pct = viewModel.snapshot.primaryQuotaPercentage {
+            if let pct = displayPercentage {
                 Text("\(pct)%")
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
@@ -144,6 +160,7 @@ struct MenuBarLiveLabelView: View {
                     .monospacedDigit()
             }
         }
+        .help(helpText)
     }
 }
 
@@ -152,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = UsageViewModel()
     let notificationManager = QuotaNotificationManager()
     var windowManager: WidgetWindowManager?
+    var hotkeyManager: GlobalHotkeyManager?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -173,6 +191,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notificationManager.requestAuthorizationIfNeeded()
         }
         windowManager = WidgetWindowManager(viewModel: viewModel)
+
+        let hkManager = GlobalHotkeyManager { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .toggleVisibility:
+                self.viewModel.toggleHUDVisibilityByHotkey()
+            case .toggleCompactLayout:
+                self.viewModel.toggleCompactLayoutByHotkey()
+            }
+        }
+        hotkeyManager = hkManager
+        viewModel.onHotkeysConfigChanged = { [weak self] in
+            guard let self, let manager = self.hotkeyManager else { return }
+            self.viewModel.hotkeyStatuses = manager.apply(bindings: self.viewModel.currentHotkeyBindings)
+        }
+        viewModel.hotkeyStatuses = hkManager.apply(bindings: viewModel.currentHotkeyBindings)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        hotkeyManager?.unregisterAll()
     }
 }
 
