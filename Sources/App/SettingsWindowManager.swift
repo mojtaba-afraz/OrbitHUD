@@ -30,8 +30,10 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
 
         let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
         let targetWindow: NSWindow
+        let isNewWindow: Bool
         if let existing = window {
             targetWindow = existing
+            isNewWindow = false
         } else {
             let created = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 560, height: 500),
@@ -43,16 +45,20 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
             created.isReleasedWhenClosed = false
             created.delegate = self
             created.titlebarAppearsTransparent = false
-            created.center()
             window = created
             targetWindow = created
+            isNewWindow = true
         }
 
         targetWindow.appearance = NSAppearance(named: palette.nsAppearanceName)
-        if targetWindow.contentView == nil {
+        if targetWindow.contentViewController == nil {
             let rootView = SettingsView(viewModel: viewModel, windowState: windowState)
-            let hosting = NSHostingView(rootView: rootView)
-            targetWindow.contentView = hosting
+            let controller = NSHostingController(rootView: rootView)
+            targetWindow.contentViewController = controller
+            targetWindow.setContentSize(NSSize(width: 560, height: 500))
+            if isNewWindow {
+                targetWindow.center()
+            }
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -66,6 +72,6 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        window?.contentView = nil
+        window?.contentViewController = nil
     }
 }
