@@ -23,7 +23,10 @@ public final class TranscriptUsageAggregator {
         let steps: [ParsedTranscriptStep]
     }
 
+    private let lock = NSLock()
     private var fileCache: [String: CachedTranscriptFile] = [:]
+    private var lastSignatureKey: String?
+    private var lastSummary: TokenUsageSummary?
     private let brainDirectoryURL: URL
 
     public init(brainDirectoryURL: URL? = nil) {
@@ -185,36 +188,72 @@ public final class TranscriptUsageAggregator {
             }
         }
 
-        // Also check if current process has brain subdirectories accessible via known active env or fallback
-        var allSteps: [ParsedTranscriptStep] = []
+        var fileMetaList: [(url: URL, path: String, modDate: Date, fileSize: UInt64)] = []
+        fileMetaList.reserveCapacity(transcriptFiles.count)
+        var signatureParts: [String] = []
+        signatureParts.reserveCapacity(transcriptFiles.count)
+
         for fileURL in transcriptFiles {
             let path = fileURL.path
             let attrs = try? fm.attributesOfItem(atPath: path)
             let modDate = (attrs?[.modificationDate] as? Date) ?? .distantPast
             let fileSize = (attrs?[.size] as? UInt64) ?? 0
+            fileMetaList.append((fileURL, path, modDate, fileSize))
+            signatureParts.append("\(path)|\(modDate.timeIntervalSinceReferenceDate)|\(fileSize)")
+        }
+        signatureParts.sort()
 
-            if let cached = fileCache[path],
-               cached.modificationDate == modDate,
-               cached.fileSize == fileSize {
+        let dayFormatter = DateFormatter()
+        dayFormatter.calendar = .current
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let todayKey = dayFormatter.string(from: referenceDate)
+        let signatureKey = todayKey + "\n" + signatureParts.joined(separator: "\n")
+
+        lock.lock()
+        if signatureKey == lastSignatureKey, let cachedSummary = lastSummary {
+            lock.unlock()
+            return cachedSummary
+        }
+        let activePaths = Set(fileMetaList.map(\.path))
+        fileCache = fileCache.filter { activePaths.contains($0.key) }
+        let cacheSnapshot = fileCache
+        lock.unlock()
+
+        var allSteps: [ParsedTranscriptStep] = []
+        var updatedEntries: [String: CachedTranscriptFile] = [:]
+        for item in fileMetaList {
+            if let cached = cacheSnapshot[item.path],
+               cached.modificationDate == item.modDate,
+               cached.fileSize == item.fileSize {
                 allSteps.append(contentsOf: cached.steps)
                 continue
             }
 
-            if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
+            if let content = try? String(contentsOf: item.url, encoding: .utf8) {
                 let parsed = Self.parseTranscriptJSONL(content)
-                fileCache[path] = CachedTranscriptFile(
-                    modificationDate: modDate,
-                    fileSize: fileSize,
+                updatedEntries[item.path] = CachedTranscriptFile(
+                    modificationDate: item.modDate,
+                    fileSize: item.fileSize,
                     steps: parsed
                 )
                 allSteps.append(contentsOf: parsed)
             }
         }
 
-        return Self.aggregate(
+        let summary = Self.aggregate(
             steps: allSteps,
             scannedConversationsCount: transcriptFiles.count,
             referenceDate: referenceDate
         )
+
+        lock.lock()
+        for (path, entry) in updatedEntries {
+            fileCache[path] = entry
+        }
+        lastSignatureKey = signatureKey
+        lastSummary = summary
+        lock.unlock()
+
+        return summary
     }
 }

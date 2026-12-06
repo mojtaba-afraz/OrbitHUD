@@ -26,7 +26,7 @@ struct AnalyticsDrawerView: View {
         let topModels = Array(tokenUsage.modelBreakdowns.prefix(3))
         let maxModel = max(topModels.first?.totalTokens ?? 0, 1)
 
-        GlassBentoCard(cardId: "\(cardNamespace)-analytics", viewModel: viewModel, cornerRadius: 15, padding: 11) {
+        GlassBentoCard(palette: palette, cornerRadius: 15, padding: 11) {
             VStack(alignment: .leading, spacing: 9) {
                 // 1. Burn Rate & Time-to-Depletion
                 VStack(alignment: .leading, spacing: 5) {

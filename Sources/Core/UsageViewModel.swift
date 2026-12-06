@@ -2,6 +2,33 @@ import Foundation
 import Combine
 import ServiceManagement
 
+public enum SettingsTab: String, CaseIterable, Identifiable {
+    case general = "general"
+    case providers = "providers"
+    case appearance = "appearance"
+    case alerts = "alerts"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .general: return "General"
+        case .providers: return "Providers"
+        case .appearance: return "Appearance"
+        case .alerts: return "Alerts & Shortcuts"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .providers: return "square.grid.2x2"
+        case .appearance: return "paintbrush"
+        case .alerts: return "bell.badge"
+        }
+    }
+}
+
 @MainActor
 public final class UsageViewModel: ObservableObject {
     @Published public var snapshot: AntigravityUsageSnapshot
@@ -39,8 +66,7 @@ public final class UsageViewModel: ObservableObject {
     }
     @Published public var windowOpacity: Double {
         didSet {
-            UserDefaults.standard.set(windowOpacity, forKey: "windowOpacity")
-            onWindowConfigChanged?()
+            onOpacityChanged?(windowOpacity)
         }
     }
     @Published public var refreshIntervalSeconds: Int {
@@ -82,12 +108,14 @@ public final class UsageViewModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(selectedTheme.rawValue, forKey: "hudTheme_v1")
             onWindowConfigChanged?()
+            onThemeChanged?()
         }
     }
     @Published public var isSystemDarkAppearance: Bool = true {
         didSet {
             if oldValue != isSystemDarkAppearance && selectedTheme == .auto {
                 onWindowConfigChanged?()
+                onThemeChanged?()
             }
         }
     }
@@ -105,6 +133,9 @@ public final class UsageViewModel: ObservableObject {
     @Published public var enabledProviders: Set<QuotaProviderID> {
         didSet {
             UserDefaults.standard.set(enabledProviders.map(\.rawValue), forKey: "enabledProviders_v1")
+            if didFinishInit {
+                setupAuthAndDaemonWatchers()
+            }
             onWindowConfigChanged?()
         }
     }
@@ -115,9 +146,8 @@ public final class UsageViewModel: ObservableObject {
         }
     }
     @Published public var providerStatuses: [QuotaProviderID: ProviderStatusInfo] = [:]
-    @Published public var isRefreshing: Bool = false
-    @Published public var isWidgetHovered: Bool = false
-    @Published public var hoveredCardId: String? = nil
+    @Published public private(set) var isManualRefreshing: Bool = false
+    @Published public private(set) var configuredManualKeyProviders: Set<QuotaProviderID> = []
     @Published public private(set) var launchAtLogin: Bool = false
     @Published public var quotaAlertsEnabled: Bool {
         didSet {
@@ -167,6 +197,17 @@ public final class UsageViewModel: ObservableObject {
     public var onQuotaAlertsEnabled: (() -> Void)?
     public var onQuotaAlertsTriggered: (([QuotaAlertEvent]) -> Void)?
     public var onHotkeysConfigChanged: (() -> Void)?
+    public var onOpenSettings: ((SettingsTab) -> Void)?
+    public var onOpacityChanged: ((Double) -> Void)?
+    public var onThemeChanged: (() -> Void)?
+
+    public func openSettings(tab: SettingsTab = .general) {
+        onOpenSettings?(tab)
+    }
+
+    public func persistWindowOpacity() {
+        UserDefaults.standard.set(windowOpacity, forKey: "windowOpacity")
+    }
 
     public var resolvedPrimaryQuota: ResolvedPrimaryQuota? {
         PrimaryQuotaResolver.resolve(
@@ -271,16 +312,41 @@ public final class UsageViewModel: ObservableObject {
     }
 
     public func saveManualProviderKey(_ key: String, for provider: QuotaProviderID) {
-        ProviderCredentialStore.saveKey(key, for: provider)
+        let cleaned = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty {
+            configuredManualKeyProviders.remove(provider)
+        } else {
+            configuredManualKeyProviders.insert(provider)
+        }
         externalCache.removeValue(forKey: provider)
-        if !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !enabledProviders.contains(provider) {
+        if !cleaned.isEmpty && !enabledProviders.contains(provider) {
             enabledProviders.insert(provider)
         }
-        Task { await refreshNow(forceExternal: true) }
+        Self.persistenceQueue.async { [weak self] in
+            ProviderCredentialStore.saveKey(cleaned, for: provider)
+            Task { @MainActor [weak self] in
+                await self?.refreshNow(forceExternal: true)
+            }
+        }
     }
 
     public func hasManualProviderKey(for provider: QuotaProviderID) -> Bool {
-        ProviderCredentialStore.hasKey(for: provider)
+        configuredManualKeyProviders.contains(provider)
+    }
+
+    private func loadConfiguredManualKeysAsync() {
+        let manualProviders = QuotaProviderID.allCases.filter(\.supportsManualKey)
+        Task.detached(priority: .utility) { [weak self] in
+            var found: Set<QuotaProviderID> = []
+            for provider in manualProviders {
+                if ProviderCredentialStore.hasKey(for: provider) {
+                    found.insert(provider)
+                }
+            }
+            await MainActor.run {
+                self?.configuredManualKeyProviders = found
+            }
+        }
     }
 
     public func setProviderFilter(_ filter: String) {
@@ -338,9 +404,15 @@ public final class UsageViewModel: ObservableObject {
     private var latestAvailableUpdate: UpdateReleaseInfo?
     private var activeTimerInterval: TimeInterval = 0
     private var lastVisibleDisplayMode: WidgetDisplayMode = .floatingHUD
+    private static let persistenceQueue = DispatchQueue(label: "com.orbithud.persistence", qos: .utility)
+
+    private var didFinishInit: Bool = false
+    private var isRefreshInFlight: Bool = false
+    private var lastRefreshCompletedAt: Date?
     private var consecutiveAgyDisconnects: Int = 0
     private var pendingRefresh: Bool = false
     private var pendingForceExternal: Bool = false
+    private var pendingWatcherForceExternal: Bool = false
     private var watcherSources: [DispatchSourceFileSystemObject] = []
     private var watcherDebounceWorkItem: DispatchWorkItem?
     private var externalCache: [QuotaProviderID: (groups: [QuotaGroup], status: ProviderStatusInfo, nextAllowedAt: Date, credentialFingerprint: String?)] = [:]
@@ -401,8 +473,10 @@ public final class UsageViewModel: ObservableObject {
             self.notifyOnQuotaReset = true
         }
 
+        didFinishInit = true
         restartTimer()
         setupAuthAndDaemonWatchers()
+        loadConfiguredManualKeysAsync()
         scheduleAutomaticUpdateChecks()
         Task {
             await refreshNow()
@@ -569,6 +643,46 @@ public final class UsageViewModel: ObservableObject {
         scheduleTimer(interval: targetInterval)
     }
 
+    public static func watchedDirectoryRelativePaths(
+        for enabledProviders: Set<QuotaProviderID>
+    ) -> [(relativePath: String, triggersExternalRefresh: Bool)] {
+        var orderedPaths: [String] = []
+        var forceByPath: [String: Bool] = [:]
+
+        func append(_ path: String, triggersExternalRefresh: Bool) {
+            if let existing = forceByPath[path] {
+                forceByPath[path] = existing || triggersExternalRefresh
+            } else {
+                orderedPaths.append(path)
+                forceByPath[path] = triggersExternalRefresh
+            }
+        }
+
+        for provider in QuotaProviderID.allCases where enabledProviders.contains(provider) {
+            switch provider {
+            case .antigravity:
+                append(".gemini/antigravity/daemon", triggersExternalRefresh: false)
+                append(".gemini/antigravity-ide/daemon", triggersExternalRefresh: false)
+                append(".gemini/antigravity-cli/daemon", triggersExternalRefresh: false)
+            case .claudeCode:
+                append(".claude", triggersExternalRefresh: true)
+            case .codex:
+                append(".codex", triggersExternalRefresh: true)
+            case .githubCopilot:
+                append(".config/gh", triggersExternalRefresh: true)
+                append(".config/github-copilot", triggersExternalRefresh: true)
+            case .cursor:
+                append("Library/Application Support/Cursor/User/globalStorage", triggersExternalRefresh: true)
+            case .gemini:
+                append(".gemini", triggersExternalRefresh: true)
+            case .openRouter:
+                break
+            }
+        }
+
+        return orderedPaths.map { ($0, forceByPath[$0] ?? false) }
+    }
+
     private func setupAuthAndDaemonWatchers() {
         for source in watcherSources {
             source.cancel()
@@ -576,23 +690,15 @@ public final class UsageViewModel: ObservableObject {
         watcherSources.removeAll()
 
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let watchDirs = [
-            home.appendingPathComponent(".gemini/antigravity/daemon"),
-            home.appendingPathComponent(".gemini/antigravity-ide/daemon"),
-            home.appendingPathComponent(".gemini/antigravity-cli/daemon"),
-            home.appendingPathComponent(".gemini"),
-            home.appendingPathComponent(".claude"),
-            home.appendingPathComponent(".codex"),
-            home.appendingPathComponent(".config/gh"),
-            home.appendingPathComponent(".config/github-copilot"),
-            home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage")
-        ]
+        let watchedEntries = Self.watchedDirectoryRelativePaths(for: enabledProviders)
 
-        for dir in watchDirs {
+        for entry in watchedEntries {
+            let dir = home.appendingPathComponent(entry.relativePath)
             guard FileManager.default.fileExists(atPath: dir.path) else { continue }
             let fd = open(dir.path, O_EVTONLY)
             guard fd >= 0 else { continue }
 
+            let shouldForceExternal = entry.triggersExternalRefresh
             let source = DispatchSource.makeFileSystemObjectSource(
                 fileDescriptor: fd,
                 eventMask: [.write, .delete, .rename, .extend, .attrib],
@@ -600,7 +706,7 @@ public final class UsageViewModel: ObservableObject {
             )
             source.setEventHandler { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.scheduleDebouncedWatcherRefresh()
+                    self?.scheduleDebouncedWatcherRefresh(forceExternal: shouldForceExternal)
                 }
             }
             source.setCancelHandler {
@@ -611,25 +717,38 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
-    private func scheduleDebouncedWatcherRefresh() {
+    private func scheduleDebouncedWatcherRefresh(forceExternal: Bool) {
+        pendingWatcherForceExternal = pendingWatcherForceExternal || forceExternal
         watcherDebounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            let shouldForce = self.pendingWatcherForceExternal
+            self.pendingWatcherForceExternal = false
             Task { @MainActor in
-                await self.refreshNow(forceExternal: true)
+                await self.refreshNow(forceExternal: shouldForce)
             }
         }
         watcherDebounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    public func refreshNow(forceExternal: Bool = false) async {
-        if isRefreshing {
+    public func refreshIfStale(maxAge: TimeInterval = 5.0) async {
+        if let last = lastRefreshCompletedAt, Date().timeIntervalSince(last) < maxAge {
+            return
+        }
+        await refreshNow()
+    }
+
+    public func refreshNow(forceExternal: Bool = false, userInitiated: Bool = false) async {
+        if userInitiated {
+            isManualRefreshing = true
+        }
+        if isRefreshInFlight {
             pendingRefresh = true
             pendingForceExternal = pendingForceExternal || forceExternal
             return
         }
-        isRefreshing = true
+        isRefreshInFlight = true
 
         repeat {
             let effectiveForceExternal = forceExternal || pendingForceExternal
@@ -639,87 +758,99 @@ public final class UsageViewModel: ObservableObject {
             await performRefresh(forceExternal: effectiveForceExternal)
         } while pendingRefresh
 
-        isRefreshing = false
+        isRefreshInFlight = false
+        if isManualRefreshing {
+            isManualRefreshing = false
+        }
     }
 
     private func performRefresh(forceExternal: Bool) async {
         let now = Date()
         let activeProviders = self.enabledProviders
+        let cacheSnapshot = self.externalCache
 
-        let agyTask: Task<AntigravityQuotaFetchResult?, Never> = Task {
+        let agyFetcher = self.quotaFetcher
+        let claudeFetcher = self.claudeFetcher
+        let codexFetcher = self.codexFetcher
+        let cursorFetcher = self.cursorFetcher
+        let copilotFetcher = self.copilotFetcher
+        let openRouterFetcher = self.openRouterFetcher
+        let geminiFetcher = self.geminiFetcher
+
+        let agyTask: Task<AntigravityQuotaFetchResult?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.antigravity) else { return nil }
-            return await self.quotaFetcher.fetchLiveQuotaResult()
+            return await agyFetcher.fetchLiveQuotaResult()
         }
 
-        let claudeTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+        let claudeTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.claudeCode) else { return nil }
-            let currentFingerprint = self.claudeFetcher.credentialFingerprint()
-            let cached = await MainActor.run(body: { self.externalCache[.claudeCode] })
+            let currentFingerprint = claudeFetcher.credentialFingerprint()
+            let cached = cacheSnapshot[.claudeCode]
             let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await self.claudeFetcher.fetchLiveQuota()
+            let res = await claudeFetcher.fetchLiveQuota()
             return (res, currentFingerprint, false)
         }
 
-        let codexTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+        let codexTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.codex) else { return nil }
-            let currentFingerprint = self.codexFetcher.credentialFingerprint()
-            let cached = await MainActor.run(body: { self.externalCache[.codex] })
+            let currentFingerprint = codexFetcher.credentialFingerprint()
+            let cached = cacheSnapshot[.codex]
             let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await self.codexFetcher.fetchLiveQuota()
+            let res = await codexFetcher.fetchLiveQuota()
             return (res, currentFingerprint, false)
         }
 
-        let cursorTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+        let cursorTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.cursor) else { return nil }
-            let currentFingerprint = self.cursorFetcher.credentialFingerprint()
-            let cached = await MainActor.run(body: { self.externalCache[.cursor] })
+            let currentFingerprint = cursorFetcher.credentialFingerprint()
+            let cached = cacheSnapshot[.cursor]
             let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await self.cursorFetcher.fetchLiveQuota()
+            let res = await cursorFetcher.fetchLiveQuota()
             return (res, currentFingerprint, false)
         }
 
-        let copilotTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+        let copilotTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.githubCopilot) else { return nil }
-            let currentFingerprint = self.copilotFetcher.credentialFingerprint()
-            let cached = await MainActor.run(body: { self.externalCache[.githubCopilot] })
+            let currentFingerprint = copilotFetcher.credentialFingerprint()
+            let cached = cacheSnapshot[.githubCopilot]
             let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await self.copilotFetcher.fetchLiveQuota()
+            let res = await copilotFetcher.fetchLiveQuota()
             return (res, currentFingerprint, false)
         }
 
-        let openRouterTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+        let openRouterTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.openRouter) else { return nil }
-            let currentFingerprint = self.openRouterFetcher.credentialFingerprint()
-            let cached = await MainActor.run(body: { self.externalCache[.openRouter] })
+            let currentFingerprint = openRouterFetcher.credentialFingerprint()
+            let cached = cacheSnapshot[.openRouter]
             let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await self.openRouterFetcher.fetchLiveQuota()
+            let res = await openRouterFetcher.fetchLiveQuota()
             return (res, currentFingerprint, false)
         }
 
-        let geminiTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task {
+        let geminiTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
             guard activeProviders.contains(.gemini) else { return nil }
-            let currentFingerprint = self.geminiFetcher.credentialFingerprint()
-            let cached = await MainActor.run(body: { self.externalCache[.gemini] })
+            let currentFingerprint = geminiFetcher.credentialFingerprint()
+            let cached = cacheSnapshot[.gemini]
             let credentialsChanged = cached != nil && cached?.credentialFingerprint != currentFingerprint
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await self.geminiFetcher.fetchLiveQuota()
+            let res = await geminiFetcher.fetchLiveQuota()
             return (res, currentFingerprint, false)
         }
 
@@ -804,7 +935,9 @@ public final class UsageViewModel: ObservableObject {
 
         let prevIds = self.snapshot.quotaGroups.map(\.id)
         let prevStatusCards = self.visibleStatusCards
-        self.providerStatuses = newStatuses
+        if self.providerStatuses != newStatuses {
+            self.providerStatuses = newStatuses
+        }
 
         let statusMsg: String = {
             if agyConnected { return "Live" }
@@ -822,10 +955,23 @@ public final class UsageViewModel: ObservableObject {
             statusMessage: statusMsg
         )
         self.snapshot = newSnapshot
-        SharedSnapshotStorage.save(newSnapshot)
 
-        burnRateTracker.record(groups: mergedGroups, now: now)
-        self.burnRateInsights = burnRateTracker.computeInsights(for: mergedGroups, now: now)
+        let didMutateHistory = burnRateTracker.record(groups: mergedGroups, now: now, persist: false)
+        let historyDataToPersist = didMutateHistory ? burnRateTracker.encodeHistoryData() : nil
+        let tracker = burnRateTracker
+
+        Self.persistenceQueue.async {
+            SharedSnapshotStorage.save(newSnapshot)
+            if let historyDataToPersist {
+                tracker.writeHistoryData(historyDataToPersist)
+            }
+        }
+
+        let newInsights = burnRateTracker.computeInsights(for: mergedGroups, now: now)
+        if self.burnRateInsights != newInsights {
+            self.burnRateInsights = newInsights
+        }
+        self.lastRefreshCompletedAt = Date()
 
         let alertableGroups = mergedGroups.filter { group in
             guard !hiddenGroupIds.contains(group.id) else { return false }

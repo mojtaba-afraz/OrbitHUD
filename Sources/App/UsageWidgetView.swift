@@ -30,19 +30,11 @@ struct GlassVisualEffectView: NSViewRepresentable {
 
 /// Reusable inner frosted glass card (Bento tile) with top-left specular border and hover highlight.
 struct GlassBentoCard<Content: View>: View {
-    let cardId: String
-    @ObservedObject var viewModel: UsageViewModel
+    let palette: ThemePalette
     var cornerRadius: CGFloat = 16
     var padding: CGFloat = 12
     @ViewBuilder let content: () -> Content
-
-    private var isHovered: Bool {
-        viewModel.hoveredCardId == cardId
-    }
-
-    private var palette: ThemePalette {
-        ThemePalette.forTheme(viewModel.resolvedTheme)
-    }
+    @State private var isHovered: Bool = false
 
     var body: some View {
         content()
@@ -65,11 +57,7 @@ struct GlassBentoCard<Content: View>: View {
             )
             .onHover { hovering in
                 withAnimation(.easeOut(duration: 0.15)) {
-                    if hovering {
-                        viewModel.hoveredCardId = cardId
-                    } else if viewModel.hoveredCardId == cardId {
-                        viewModel.hoveredCardId = nil
-                    }
+                    isHovered = hovering
                 }
             }
     }
@@ -540,7 +528,7 @@ struct QuotaBentoContentListView: View {
             ? palette.semanticWarning
             : palette.mutedText
 
-        return GlassBentoCard(cardId: "\(cardNamespace)-status-\(status.providerId.rawValue)", viewModel: viewModel, cornerRadius: 14, padding: 9) {
+        return GlassBentoCard(palette: palette, cornerRadius: 14, padding: 9) {
             HStack(spacing: 7) {
                 Circle()
                     .fill(dotColor)
@@ -563,6 +551,15 @@ struct QuotaBentoContentListView: View {
                     .lineLimit(1)
 
                 Spacer()
+
+                if status.state == .authRequired {
+                    Button("Configure") {
+                        viewModel.openSettings(tab: .providers)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                }
             }
         }
     }
@@ -584,7 +581,7 @@ struct QuotaBentoContentListView: View {
             return primaryBucket?.window ?? ""
         }()
 
-        return GlassBentoCard(cardId: cardId, viewModel: viewModel, cornerRadius: 15, padding: 11) {
+        return GlassBentoCard(palette: palette, cornerRadius: 15, padding: 11) {
             HStack(spacing: 12) {
                 if let primary = primaryBucket {
                     GlassCircularGauge(
@@ -650,7 +647,7 @@ struct QuotaBentoContentListView: View {
     }
 
     private var allHiddenStateBento: some View {
-        GlassBentoCard(cardId: "\(cardNamespace)-hidden", viewModel: viewModel, cornerRadius: 15, padding: 12) {
+        GlassBentoCard(palette: palette, cornerRadius: 15, padding: 12) {
             HStack(spacing: 10) {
                 Text("All models are hidden")
                     .font(.system(size: 11.5, weight: .medium, design: .rounded))
@@ -678,7 +675,7 @@ struct QuotaBentoContentListView: View {
             return "\(b.windowLabel) · Full"
         }()
 
-        return GlassBentoCard(cardId: cardId, viewModel: viewModel, cornerRadius: 15, padding: 11) {
+        return GlassBentoCard(palette: palette, cornerRadius: 15, padding: 11) {
             HStack(spacing: 12) {
                 GlassCircularGauge(
                     fraction: fraction,
@@ -717,7 +714,7 @@ struct QuotaBentoContentListView: View {
     }
 
     private var emptyStateBento: some View {
-        GlassBentoCard(cardId: "\(cardNamespace)-empty", viewModel: viewModel, cornerRadius: 15, padding: 14) {
+        GlassBentoCard(palette: palette, cornerRadius: 15, padding: 14) {
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
@@ -738,6 +735,7 @@ struct QuotaBentoContentListView: View {
 struct UsageWidgetView: View {
     @ObservedObject var viewModel: UsageViewModel
     let windowRole: WidgetDisplayMode
+    @State private var isWidgetHovered: Bool = false
 
     private var palette: ThemePalette {
         ThemePalette.forTheme(viewModel.resolvedTheme)
@@ -747,11 +745,8 @@ struct UsageWidgetView: View {
         windowRole == .floatingHUD
     }
 
-    private var isWidgetHovered: Bool {
-        viewModel.isWidgetHovered
-    }
-
     var body: some View {
+        let targetSize = UsageWidgetLayout.targetSize(for: viewModel)
         ZStack {
             GlassVisualEffectView(
                 material: palette.visualEffectMaterial,
@@ -802,13 +797,10 @@ struct UsageWidgetView: View {
                 .padding(13)
             }
         }
-        .frame(
-            width: UsageWidgetLayout.targetSize(for: viewModel).width,
-            height: UsageWidgetLayout.targetSize(for: viewModel).height
-        )
+        .frame(width: targetSize.width, height: targetSize.height)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.16)) {
-                viewModel.isWidgetHovered = hovering
+                isWidgetHovered = hovering
             }
         }
         .environment(\.colorScheme, palette.colorScheme)
@@ -884,7 +876,14 @@ struct UsageWidgetView: View {
                     systemName: "arrow.clockwise",
                     help: "Refresh Now"
                 ) {
-                    Task { await viewModel.refreshNow(forceExternal: true) }
+                    Task { await viewModel.refreshNow(forceExternal: true, userInitiated: true) }
+                }
+
+                glassIconButton(
+                    systemName: "gearshape",
+                    help: "OrbitHUD Settings"
+                ) {
+                    viewModel.openSettings(tab: .general)
                 }
             }
             .opacity(isWidgetHovered ? 1.0 : 0.0)

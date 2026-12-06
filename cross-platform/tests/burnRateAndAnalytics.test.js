@@ -121,4 +121,31 @@ console.log("  ✓ Burn rate rolling window, reset detection, and window-average
   }
 }
 console.log("  ✓ 7-Day transcript parser, aggregator, and mtime cache passed");
+const { getWatchedDirsForProviders } = require("../src/watchedPaths");
+
+// Scoped watcher directory tests
+{
+  const agyOnly = getWatchedDirsForProviders(["antigravity"], {
+    home: "/tmp/test-home",
+    env: {},
+    platform: "darwin",
+  });
+  const agyDirs = agyOnly.map((e) => e.dir);
+  assert.ok(agyDirs.some((d) => d.includes("antigravity")));
+  assert.ok(!agyDirs.some((d) => d.endsWith(`${path.sep}.gemini`)));
+  assert.ok(!agyDirs.some((d) => d.includes(".claude")));
+  assert.ok(agyOnly.every((e) => e.triggersExternalRefresh === false));
+
+  const multi = getWatchedDirsForProviders(["antigravity", "claude-code", "gemini"], {
+    home: "/tmp/test-home",
+    env: {},
+    platform: "darwin",
+  });
+  const claudeEntry = multi.find((e) => e.dir.endsWith(`${path.sep}.claude`));
+  const geminiEntry = multi.find((e) => e.dir.endsWith(`${path.sep}.gemini`));
+  assert.ok(claudeEntry && claudeEntry.triggersExternalRefresh === true);
+  assert.ok(geminiEntry && geminiEntry.triggersExternalRefresh === true);
+  console.log("  ✓ Scoped FileSystem watcher path filtering passed");
+}
+
 console.log("✅ All Burn Rate & 7-Day Token Analytics tests passed!");

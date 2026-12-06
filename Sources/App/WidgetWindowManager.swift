@@ -76,24 +76,47 @@ final class WidgetWindowManager {
 
     init(viewModel: UsageViewModel) {
         self.viewModel = viewModel
-        setupWindows()
         viewModel.onWindowConfigChanged = { [weak self] in
             self?.applyConfiguration()
+        }
+        viewModel.onOpacityChanged = { [weak self] opacity in
+            self?.applyOpacity(opacity)
         }
         applyConfiguration()
     }
 
-    private func setupWindows() {
-        desktopPanel = createPanel(
+    private func ensureDesktopPanel() -> WidgetPanel {
+        if let desktopPanel {
+            return desktopPanel
+        }
+        let panel = createPanel(
             role: .desktopPinned,
             autosaveName: "AntigravityIOSDesktopWidgetFrame",
             defaultOriginOffset: CGPoint(x: 28, y: 120)
         )
-        floatingPanel = createPanel(
+        desktopPanel = panel
+        return panel
+    }
+
+    private func ensureFloatingPanel() -> WidgetPanel {
+        if let floatingPanel {
+            return floatingPanel
+        }
+        let panel = createPanel(
             role: .floatingHUD,
             autosaveName: "AntigravityIOSFloatingWidgetFrame",
             defaultOriginOffset: CGPoint(x: 28, y: 40)
         )
+        floatingPanel = panel
+        return panel
+    }
+
+    private func teardownPanel(_ panel: inout WidgetPanel?) {
+        guard let existing = panel else { return }
+        existing.orderOut(nil)
+        existing.contentView = nil
+        existing.close()
+        panel = nil
     }
 
     private func createPanel(
@@ -133,43 +156,57 @@ final class WidgetWindowManager {
         return panel
     }
 
+    func applyOpacity(_ opacity: Double) {
+        desktopPanel?.alphaValue = opacity
+        floatingPanel?.alphaValue = opacity
+    }
+
     func applyConfiguration() {
         let targetSize = UsageWidgetLayout.targetSize(for: viewModel)
         let allowVisibleHUD = !viewModel.isHudHiddenByHotkey
         let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
         let windowAppearance = NSAppearance(named: palette.nsAppearanceName)
 
-        // 1. Desktop Pinned Widget Window (just below normal app windows so it stays on desktop & accepts mouse drags)
-        if let desktopPanel {
-            let belowNormalLevel = Int(CGWindowLevelForKey(.normalWindow)) - 1
-            desktopPanel.level = NSWindow.Level(rawValue: belowNormalLevel)
-            desktopPanel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-            desktopPanel.alphaValue = viewModel.windowOpacity
-            desktopPanel.appearance = windowAppearance
-            desktopPanel.isDraggingEnabled = !viewModel.isDesktopPositionLocked
-            resizePanelIfNeeded(desktopPanel, to: targetSize)
+        let modeNeedsDesktop = (viewModel.displayMode == .desktopPinned || viewModel.displayMode == .both)
+        let modeNeedsFloating = (viewModel.displayMode == .floatingHUD || viewModel.displayMode == .both)
 
-            if allowVisibleHUD && (viewModel.displayMode == .desktopPinned || viewModel.displayMode == .both) {
-                desktopPanel.orderFrontRegardless()
+        // 1. Desktop Pinned Widget Window (lazily created, torn down when mode doesn't use it)
+        if modeNeedsDesktop {
+            let panel = ensureDesktopPanel()
+            let belowNormalLevel = Int(CGWindowLevelForKey(.normalWindow)) - 1
+            panel.level = NSWindow.Level(rawValue: belowNormalLevel)
+            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            panel.alphaValue = viewModel.windowOpacity
+            panel.appearance = windowAppearance
+            panel.isDraggingEnabled = !viewModel.isDesktopPositionLocked
+            resizePanelIfNeeded(panel, to: targetSize)
+
+            if allowVisibleHUD {
+                panel.orderFrontRegardless()
             } else {
-                desktopPanel.orderOut(nil)
+                panel.orderOut(nil)
             }
+        } else {
+            teardownPanel(&desktopPanel)
         }
 
-        // 2. Floating Always-on-Top Widget Window
-        if let floatingPanel {
-            floatingPanel.level = .floating
-            floatingPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            floatingPanel.alphaValue = viewModel.windowOpacity
-            floatingPanel.appearance = windowAppearance
-            floatingPanel.isDraggingEnabled = true
-            resizePanelIfNeeded(floatingPanel, to: targetSize)
+        // 2. Floating Always-on-Top Widget Window (lazily created, torn down when mode doesn't use it)
+        if modeNeedsFloating {
+            let panel = ensureFloatingPanel()
+            panel.level = .floating
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            panel.alphaValue = viewModel.windowOpacity
+            panel.appearance = windowAppearance
+            panel.isDraggingEnabled = true
+            resizePanelIfNeeded(panel, to: targetSize)
 
-            if allowVisibleHUD && (viewModel.displayMode == .floatingHUD || viewModel.displayMode == .both) {
-                floatingPanel.orderFrontRegardless()
+            if allowVisibleHUD {
+                panel.orderFrontRegardless()
             } else {
-                floatingPanel.orderOut(nil)
+                panel.orderOut(nil)
             }
+        } else {
+            teardownPanel(&floatingPanel)
         }
     }
 

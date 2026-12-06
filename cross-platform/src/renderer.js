@@ -292,6 +292,10 @@ function renderProviderStatusCard(statusObj) {
   const accent = statusObj.accentColor || "#FAB838";
   const isWarn = statusObj.status === "auth_required" || statusObj.status === "rate_limited";
   const dotColor = isWarn ? "#FAB838" : "rgba(255,255,255,0.35)";
+  const configBtn =
+    statusObj.status === "auth_required"
+      ? `<button class="glass-pill-btn provider-config-btn" data-open-providers="1">Configure</button>`
+      : "";
   return `
     <div class="bento-card provider-status-card">
       <div class="provider-status-left">
@@ -299,6 +303,7 @@ function renderProviderStatusCard(statusObj) {
         <span class="provider-icon-badge" title="${statusObj.name}" style="color:${accent};border-color:${accent}44;background:${accent}1a">${renderProviderIconSvg(statusObj.id, 11)}</span>
         <span class="provider-status-msg">${statusObj.message || `${statusObj.name} disconnected`}</span>
       </div>
+      ${configBtn}
     </div>
   `;
 }
@@ -596,6 +601,14 @@ function renderWidget(
   const statusCardsHtml = statusCards.map(renderProviderStatusCard).join("");
 
   bentoContainer.innerHTML = `${groupCardsHtml}${statusCardsHtml}`;
+  bentoContainer.querySelectorAll("[data-open-providers]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (window.antigravityWidget.openSettings) {
+        window.antigravityWidget.openSettings("providers");
+      }
+    });
+  });
   syncBentoHeightIfNeeded(isCompact);
 }
 
@@ -797,7 +810,11 @@ refreshBtn.addEventListener("click", (e) => {
 if (menuBtn) {
   menuBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    window.antigravityWidget.showMenu();
+    if (window.antigravityWidget.openSettings) {
+      window.antigravityWidget.openSettings("general");
+    } else {
+      window.antigravityWidget.showMenu();
+    }
   });
 }
 

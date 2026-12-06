@@ -835,4 +835,70 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertTrue(ResolvedHUDTheme.frost.isLight)
         XCTAssertFalse(ResolvedHUDTheme.obsidian.isLight)
     }
+
+    // MARK: - Performance & Settings Architecture Tests
+
+    func testTranscriptAggregatorResultCacheAndConcurrency() throws {
+        let fm = FileManager.default
+        let tempBrain = fm.temporaryDirectory.appendingPathComponent("orbithud-cache-\(UUID().uuidString)", isDirectory: true)
+        let logsDir = tempBrain
+            .appendingPathComponent("conv-1")
+            .appendingPathComponent(".system_generated")
+            .appendingPathComponent("logs")
+        try fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempBrain) }
+
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let ts = iso.string(from: now)
+        let fileURL = logsDir.appendingPathComponent("transcript.jsonl")
+        let line1 = "{\"created_at\":\"\(ts)\",\"model\":\"gemini-2.5-pro\",\"input_tokens\":1000,\"output_tokens\":250,\"cache_read_tokens\":0}\n"
+        try line1.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let aggregator = TranscriptUsageAggregator(brainDirectoryURL: tempBrain)
+        let first = aggregator.collectUsageSummary(referenceDate: now)
+        XCTAssertEqual(first.todayTotalTokens, 1250)
+
+        // Second call with unchanged files hits aggregate cache
+        let second = aggregator.collectUsageSummary(referenceDate: now)
+        XCTAssertEqual(second, first)
+
+        // Append new line -> cache invalidates and reflects updated total
+        let line2 = "{\"created_at\":\"\(ts)\",\"model\":\"gemini-2.5-pro\",\"input_tokens\":500,\"output_tokens\":100,\"cache_read_tokens\":0}\n"
+        try (line1 + line2).write(to: fileURL, atomically: true, encoding: .utf8)
+        let updated = aggregator.collectUsageSummary(referenceDate: now)
+        XCTAssertEqual(updated.todayTotalTokens, 1850)
+
+        // Concurrent reads should not crash
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            let res = aggregator.collectUsageSummary(referenceDate: now)
+            XCTAssertEqual(res.todayTotalTokens, 1850)
+        }
+    }
+
+    @MainActor
+    func testWatchedDirectoryScopingAndSettingsTabs() {
+        // Antigravity-only must NOT watch .gemini root, .claude, .codex, or Cursor
+        let agyOnly = UsageViewModel.watchedDirectoryRelativePaths(for: [.antigravity])
+        let agyPaths = agyOnly.map(\.relativePath)
+        XCTAssertTrue(agyPaths.contains(".gemini/antigravity/daemon"))
+        XCTAssertFalse(agyPaths.contains(".gemini"))
+        XCTAssertFalse(agyPaths.contains(".claude"))
+        XCTAssertFalse(agyPaths.contains(".codex"))
+        XCTAssertTrue(agyOnly.allSatisfy { !$0.triggersExternalRefresh })
+
+        // Enabling Gemini + Claude adds their directories with external refresh enabled
+        let multi = UsageViewModel.watchedDirectoryRelativePaths(for: [.antigravity, .claudeCode, .gemini])
+        let multiMap = Dictionary(uniqueKeysWithValues: multi.map { ($0.relativePath, $0.triggersExternalRefresh) })
+        XCTAssertEqual(multiMap[".claude"], true)
+        XCTAssertEqual(multiMap[".gemini"], true)
+        XCTAssertEqual(multiMap[".gemini/antigravity/daemon"], false)
+
+        // SettingsTab ordering & metadata
+        XCTAssertEqual(SettingsTab.allCases, [.general, .providers, .appearance, .alerts])
+        XCTAssertEqual(SettingsTab.general.title, "General")
+        XCTAssertEqual(SettingsTab.providers.title, "Providers")
+        XCTAssertEqual(SettingsTab.appearance.title, "Appearance")
+        XCTAssertEqual(SettingsTab.alerts.title, "Alerts & Shortcuts")
+    }
 }

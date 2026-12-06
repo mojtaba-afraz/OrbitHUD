@@ -131,7 +131,8 @@ public final class QuotaBurnRateTracker {
         }
     }
 
-    public func record(groups: [QuotaGroup], now: Date = Date()) {
+    @discardableResult
+    public func record(groups: [QuotaGroup], now: Date = Date(), persist: Bool = true) -> Bool {
         let cutoff = now.addingTimeInterval(-maxAgeSeconds)
         var didMutate = false
 
@@ -180,9 +181,10 @@ public final class QuotaBurnRateTracker {
             }
         }
 
-        if didMutate {
+        if didMutate && persist {
             save()
         }
+        return didMutate
     }
 
     public func computeInsights(for groups: [QuotaGroup], now: Date = Date()) -> [BucketBurnRateInsight] {
@@ -284,13 +286,21 @@ public final class QuotaBurnRateTracker {
         return (0, false)
     }
 
-    public func save() {
-        guard let url = historyFileURL else { return }
+    public func encodeHistoryData() -> Data? {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(samplesByBucket) {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+        return try? encoder.encode(samplesByBucket)
+    }
+
+    public func writeHistoryData(_ data: Data) {
+        guard let url = historyFileURL else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    public func save() {
+        if let data = encodeHistoryData() {
+            writeHistoryData(data)
         }
     }
 

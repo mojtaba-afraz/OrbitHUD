@@ -66,29 +66,27 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
         try? FileManager.default.removeItem(at: cachedConnectionURL)
     }
 
+    private static let compiledPortRegexes: [NSRegularExpression] = [
+        #"ANTIGRAVITY_LS_ADDRESS=(?:https?://)?(?:localhost|127\.0\.0\.1):(\d+)"#,
+        #"--hub-port=(\d+)"#,
+        #"--hub-port\s+(\d+)"#,
+        #"--https_server_port=(\d+)"#,
+        #"--https_server_port\s+(\d+)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static let compiledTokenRegexes: [NSRegularExpression] = [
+        #"ANTIGRAVITY_SERVER_CSRF_TOKEN=([A-Za-z0-9_\-]+)"#,
+        #"ANTIGRAVITY_CSRF_TOKEN=([A-Za-z0-9_\-]+)"#,
+        #"--csrf_token=([A-Za-z0-9_\-]+)"#,
+        #"--csrf_token\s+([A-Za-z0-9_\-]+)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     /// Parses output of `ps auxeww` (which includes CLI flags and environment variables for user processes)
     /// to extract active Antigravity language server / hub `(port, csrfToken)` pairs.
     public static func parseConnectionsFromPsOutput(_ psOutput: String) -> [LanguageServerConnection] {
         var ports: [Int] = []
         var tokens: [String] = []
         var paired: [LanguageServerConnection] = []
-
-        let portPatterns = [
-            #"ANTIGRAVITY_LS_ADDRESS=(?:https?://)?(?:localhost|127\.0\.0\.1):(\d+)"#,
-            #"--hub-port=(\d+)"#,
-            #"--hub-port\s+(\d+)"#,
-            #"--https_server_port=(\d+)"#,
-            #"--https_server_port\s+(\d+)"#
-        ]
-        let tokenPatterns = [
-            #"ANTIGRAVITY_SERVER_CSRF_TOKEN=([A-Za-z0-9_\-]+)"#,
-            #"ANTIGRAVITY_CSRF_TOKEN=([A-Za-z0-9_\-]+)"#,
-            #"--csrf_token=([A-Za-z0-9_\-]+)"#,
-            #"--csrf_token\s+([A-Za-z0-9_\-]+)"#
-        ]
-
-        let compiledPortRegexes = portPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
-        let compiledTokenRegexes = tokenPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
 
         for line in psOutput.components(separatedBy: .newlines) {
             guard line.contains("ANTIGRAVITY") || line.contains("agy") || line.contains("language_server") || line.contains("csrf_token") || line.contains("hub-port") else {
@@ -99,7 +97,7 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
             var linePorts: [Int] = []
             var lineTokens: [String] = []
 
-            for regex in compiledPortRegexes {
+            for regex in Self.compiledPortRegexes {
                 for match in regex.matches(in: line, range: nsRange) {
                     if match.numberOfRanges > 1,
                        let r = Range(match.range(at: 1), in: line),
@@ -110,7 +108,7 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
                 }
             }
 
-            for regex in compiledTokenRegexes {
+            for regex in Self.compiledTokenRegexes {
                 for match in regex.matches(in: line, range: nsRange) {
                     if match.numberOfRanges > 1,
                        let r = Range(match.range(at: 1), in: line) {

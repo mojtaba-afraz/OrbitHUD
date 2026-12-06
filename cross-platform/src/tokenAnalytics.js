@@ -181,9 +181,15 @@ class TranscriptUsageAggregator {
   constructor(brainDir = path.join(os.homedir(), ".gemini", "antigravity", "brain")) {
     this.brainDir = brainDir;
     this.fileCache = new Map(); // path -> { mtimeMs, size, steps }
+    this.lastCacheKey = null;
+    this.lastSummary = null;
   }
 
   collectUsageSummary(referenceDateMs = Date.now(), options = {}) {
+    const useUTC = Boolean(options.useUTC);
+    const keyFn = useUTC ? utcDayKey : localDayKey;
+    const todayKey = keyFn(new Date(referenceDateMs));
+
     const transcriptFiles = [];
     try {
       const dirs = fs.readdirSync(this.brainDir, { withFileTypes: true });
@@ -204,20 +210,44 @@ class TranscriptUsageAggregator {
       // brain dir missing or unreadable
     }
 
-    const allSteps = [];
+    const fileMetaList = [];
+    const signatures = [];
+    const activePaths = new Set();
     for (const filePath of transcriptFiles) {
       try {
         const st = fs.statSync(filePath);
-        const cached = this.fileCache.get(filePath);
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        fileMetaList.push({ filePath, mtimeMs: st.mtimeMs, size: st.size });
+        signatures.push(`${filePath}|${st.mtimeMs}|${st.size}`);
+        activePaths.add(filePath);
+      } catch {
+        // ignore unreadable transcript file
+      }
+    }
+    signatures.sort();
+    const cacheKey = JSON.stringify([useUTC, todayKey, signatures]);
+    if (cacheKey === this.lastCacheKey && this.lastSummary) {
+      return this.lastSummary;
+    }
+
+    for (const cachedPath of this.fileCache.keys()) {
+      if (!activePaths.has(cachedPath)) {
+        this.fileCache.delete(cachedPath);
+      }
+    }
+
+    const allSteps = [];
+    for (const item of fileMetaList) {
+      try {
+        const cached = this.fileCache.get(item.filePath);
+        if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
           allSteps.push(...cached.steps);
           continue;
         }
-        const raw = fs.readFileSync(filePath, "utf8");
+        const raw = fs.readFileSync(item.filePath, "utf8");
         const parsed = parseTranscriptJSONL(raw);
-        this.fileCache.set(filePath, {
-          mtimeMs: st.mtimeMs,
-          size: st.size,
+        this.fileCache.set(item.filePath, {
+          mtimeMs: item.mtimeMs,
+          size: item.size,
           steps: parsed,
         });
         allSteps.push(...parsed);
@@ -226,12 +256,15 @@ class TranscriptUsageAggregator {
       }
     }
 
-    return aggregateTranscriptSteps(
+    const summary = aggregateTranscriptSteps(
       allSteps,
       transcriptFiles.length,
       referenceDateMs,
       options
     );
+    this.lastCacheKey = cacheKey;
+    this.lastSummary = summary;
+    return summary;
   }
 }
 

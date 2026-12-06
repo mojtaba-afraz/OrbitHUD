@@ -169,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel = UsageViewModel()
     let notificationManager = QuotaNotificationManager()
     var windowManager: WidgetWindowManager?
+    var settingsWindowManager: SettingsWindowManager?
     var hotkeyManager: GlobalHotkeyManager?
     private var appearanceObserver: NSKeyValueObservation?
 
@@ -188,7 +189,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let logoURL = Bundle.main.url(forResource: "logo", withExtension: "png"),
            let appIcon = NSImage(contentsOf: logoURL) {
             NSApp.applicationIconImage = appIcon
-            NSWorkspace.shared.setIcon(appIcon, forFile: Bundle.main.bundlePath, options: [])
         }
         viewModel.onRequestAppTerminate = {
             NSApplication.shared.terminate(nil)
@@ -203,6 +203,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notificationManager.requestAuthorizationIfNeeded()
         }
         windowManager = WidgetWindowManager(viewModel: viewModel)
+        let settingsMgr = SettingsWindowManager(viewModel: viewModel)
+        settingsWindowManager = settingsMgr
+        viewModel.onOpenSettings = { [weak self] tab in
+            self?.settingsWindowManager?.open(tab: tab)
+        }
+        viewModel.onThemeChanged = { [weak self] in
+            self?.settingsWindowManager?.syncAppearance()
+        }
 
         let hkManager = GlobalHotkeyManager { [weak self] action in
             guard let self else { return }

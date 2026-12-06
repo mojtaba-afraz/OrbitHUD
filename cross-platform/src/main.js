@@ -18,7 +18,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const { ProviderManager } = require("./providers/providerManager");
 const { PROVIDER_META, PROVIDER_ORDER } = require("./providers/types");
-const { getCandidateDaemonDirs } = require("./quotaFetcher");
+const { getWatchedDirsForProviders } = require("./watchedPaths");
 const {
   checkForUpdate,
   downloadFileWithProgress,
@@ -51,7 +51,6 @@ const {
   saveProviderSecret,
   listConfiguredSecretStatus,
 } = require("./providers/providerSecrets");
-const { getCursorStateDbPath } = require("./providers/cursorProvider");
 const {
   THEME_OPTIONS,
   DEFAULT_THEME,
@@ -66,6 +65,8 @@ const transcriptAggregator = new TranscriptUsageAggregator();
 
 let widgetWindow = null;
 let credentialsWindow = null;
+let settingsWindow = null;
+let settingsRequestedTab = "general";
 let tray = null;
 let refreshTimer = null;
 let activeRefreshIntervalMs = 0;
@@ -76,6 +77,7 @@ let pendingQuotaForce = false;
 let consecutiveAgyDisconnects = 0;
 const fsWatchers = [];
 let watcherDebounceTimer = null;
+let pendingWatcherForce = false;
 let isWindowHiddenByHotkey = false;
 let hotkeyStatuses = {
   toggleVisibility: "disabled",
@@ -231,6 +233,7 @@ function toggleProvider(providerId) {
   }
   measuredBentoHeight = null;
   saveState();
+  setupAuthAndDaemonWatchers();
   applyWindowMode();
   sendStateToRenderer();
   refreshQuota(true);
@@ -537,31 +540,76 @@ function applyWindowMode() {
   updateTrayMenu();
 }
 
-function sendStateToRenderer() {
-  if (!widgetWindow || widgetWindow.isDestroyed()) return;
-  widgetWindow.webContents.send("widget:state", {
+function buildSettingsSnapshot(requestedTab = null) {
+  const groups = state.lastQuotaData?.groups || [];
+  return {
+    requestedTab,
     mode: state.mode,
-    compact: state.compact,
-    locked: state.locked,
-    opacity: state.opacity,
-    enabledProviders: state.enabledProviders,
-    activeProviderFilter: state.activeProviderFilter,
+    compact: Boolean(state.compact),
+    locked: Boolean(state.locked),
+    opacity: state.opacity ?? 0.96,
+    enabledProviders: state.enabledProviders || ["antigravity"],
+    providerOrder: PROVIDER_ORDER,
     providerMeta: PROVIDER_META,
-    hiddenGroupIds: state.hiddenGroupIds,
-    analyticsDrawerOpen: Boolean(state.analyticsDrawerOpen),
+    providerStatuses: state.lastQuotaData?.providerStatuses || {},
+    secretStatus: listConfiguredSecretStatus([
+      "openrouter",
+      "cursor",
+      "github-copilot",
+      "gemini",
+    ]),
+    groups,
+    hiddenGroupIds: state.hiddenGroupIds || [],
+    primaryQuotaSelection: state.primaryQuotaSelection,
+    primaryQuotaOptions: listPrimaryQuotaOptions(groups, state.enabledProviders),
+    refreshIntervalSeconds: sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds),
+    hotkeyToggleVisibility: state.hotkeyToggleVisibility,
+    hotkeyToggleCompact: state.hotkeyToggleCompact,
+    hotkeyPresets: HOTKEY_PRESETS,
+    hotkeyStatuses,
     theme: state.theme,
     resolvedTheme: resolveTheme(state.theme, nativeTheme.shouldUseDarkColors),
-    analytics: latestAnalytics,
-    quotaData: state.lastQuotaData,
+    alertsEnabled: Boolean(state.alertsEnabled),
+    lowQuotaThreshold: state.lowQuotaThreshold,
+    notifyOnReset: state.notifyOnReset !== false,
+    launchAtLogin: getLaunchAtLogin(),
     appVersion: app.getVersion(),
-    update: {
-      status: updateState.status,
-      latestVersion: updateState.latestVersion,
-      progress: updateState.progress,
-      error: updateState.error,
-      dismissed: updateState.dismissed,
-    },
-  });
+    updateState,
+  };
+}
+
+function sendStateToSettings(requestedTab = null) {
+  if (!settingsWindow || settingsWindow.isDestroyed()) return;
+  settingsWindow.webContents.send("settings:state", buildSettingsSnapshot(requestedTab));
+}
+
+function sendStateToRenderer() {
+  if (widgetWindow && !widgetWindow.isDestroyed()) {
+    widgetWindow.webContents.send("widget:state", {
+      mode: state.mode,
+      compact: state.compact,
+      locked: state.locked,
+      opacity: state.opacity,
+      enabledProviders: state.enabledProviders,
+      activeProviderFilter: state.activeProviderFilter,
+      providerMeta: PROVIDER_META,
+      hiddenGroupIds: state.hiddenGroupIds,
+      analyticsDrawerOpen: Boolean(state.analyticsDrawerOpen),
+      theme: state.theme,
+      resolvedTheme: resolveTheme(state.theme, nativeTheme.shouldUseDarkColors),
+      analytics: latestAnalytics,
+      quotaData: state.lastQuotaData,
+      appVersion: app.getVersion(),
+      update: {
+        status: updateState.status,
+        latestVersion: updateState.latestVersion,
+        progress: updateState.progress,
+        error: updateState.error,
+        dismissed: updateState.dismissed,
+      },
+    });
+  }
+  sendStateToSettings();
 }
 
 async function runUpdateCheck(manual = false) {
@@ -764,32 +812,30 @@ function setupAuthAndDaemonWatchers() {
   }
   fsWatchers.length = 0;
 
-  const home = os.homedir();
-  const watchDirs = new Set([
-    ...getCandidateDaemonDirs(home),
-    path.join(home, ".gemini"),
-    path.join(home, ".claude"),
-    process.env.CODEX_HOME || path.join(home, ".codex"),
-    path.join(home, ".config", "gh"),
-    path.join(home, ".config", "github-copilot"),
-    path.dirname(getCursorStateDbPath(process.platform, home, process.env)),
-  ]);
+  const watchedEntries = getWatchedDirsForProviders(state.enabledProviders, {
+    home: os.homedir(),
+    env: process.env,
+    platform: process.platform,
+  });
 
-  const triggerDebouncedRefresh = () => {
+  const triggerDebouncedRefresh = (triggersExternal) => {
+    pendingWatcherForce = pendingWatcherForce || Boolean(triggersExternal);
     if (watcherDebounceTimer) {
       clearTimeout(watcherDebounceTimer);
     }
     watcherDebounceTimer = setTimeout(() => {
       watcherDebounceTimer = null;
-      refreshQuota(true);
-    }, 300);
+      const shouldForce = pendingWatcherForce;
+      pendingWatcherForce = false;
+      refreshQuota(shouldForce);
+    }, 500);
   };
 
-  for (const dir of watchDirs) {
+  for (const entry of watchedEntries) {
     try {
-      if (!fs.existsSync(dir)) continue;
-      const watcher = fs.watch(dir, { persistent: false }, () => {
-        triggerDebouncedRefresh();
+      if (!fs.existsSync(entry.dir)) continue;
+      const watcher = fs.watch(entry.dir, { persistent: false }, () => {
+        triggerDebouncedRefresh(entry.triggersExternalRefresh);
       });
       watcher.on("error", () => {});
       fsWatchers.push(watcher);
@@ -1072,6 +1118,10 @@ function buildControlMenuTemplate() {
     {
       label: `${isVisibleNow ? "Hide HUD" : "Show HUD"}${visHotkeyMeta.accelerator ? ` (${visHotkeyMeta.label})` : ""}`,
       click: () => toggleWindowVisibilityByHotkey(),
+    },
+    {
+      label: "Settings...",
+      click: () => openSettingsWindow("general"),
     },
     { type: "separator" },
     {
@@ -1379,6 +1429,121 @@ ipcMain.on("widget:show-menu", () => {
   menu.popup({ window: widgetWindow });
 });
 
+ipcMain.on("widget:open-settings", (_event, tab) => {
+  openSettingsWindow(typeof tab === "string" ? tab : "general");
+});
+
+function openSettingsWindow(initialTab = "general") {
+  settingsRequestedTab = initialTab || "general";
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.show();
+    settingsWindow.focus();
+    sendStateToSettings(settingsRequestedTab);
+    return;
+  }
+  settingsWindow = new BrowserWindow({
+    width: 580,
+    height: 520,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    title: "OrbitHUD Settings",
+    backgroundColor: "#11131b",
+    icon: getAppIconImage(),
+    webPreferences: {
+      preload: path.join(__dirname, "settingsPreload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  settingsWindow.setMenuBarVisibility(false);
+  settingsWindow.loadFile(path.join(__dirname, "settings.html"));
+  settingsWindow.on("closed", () => {
+    settingsWindow = null;
+  });
+}
+
+ipcMain.handle("settings:get-snapshot", () => {
+  return buildSettingsSnapshot(settingsRequestedTab);
+});
+
+ipcMain.handle("settings:update", (_event, payload) => {
+  const key = payload?.key;
+  const value = payload?.value;
+  const persist = payload?.persist !== false;
+
+  switch (key) {
+    case "mode":
+      if (value === "floating" || value === "desktop") {
+        state.mode = value;
+      }
+      break;
+    case "compact":
+      state.compact = Boolean(value);
+      measuredBentoHeight = null;
+      break;
+    case "locked":
+      state.locked = Boolean(value);
+      break;
+    case "opacity":
+      if (typeof value === "number" && Number.isFinite(value)) {
+        state.opacity = Math.min(Math.max(value, 0.45), 1.0);
+        if (widgetWindow && !widgetWindow.isDestroyed()) {
+          widgetWindow.setOpacity(state.opacity);
+        }
+        if (!persist) return true;
+      }
+      break;
+    case "refreshIntervalSeconds":
+      state.refreshIntervalSeconds = sanitizeRefreshIntervalSeconds(value);
+      updateAdaptivePolling(state.lastQuotaData?.providerStatuses);
+      break;
+    case "primaryQuotaSelection":
+      state.primaryQuotaSelection = sanitizePrimaryQuotaSelection(value);
+      break;
+    case "hotkeyToggleVisibility":
+      state.hotkeyToggleVisibility = sanitizeHotkeyPreset("toggleVisibility", value);
+      applyGlobalHotkeys();
+      break;
+    case "hotkeyToggleCompact":
+      state.hotkeyToggleCompact = sanitizeHotkeyPreset("toggleCompactLayout", value);
+      applyGlobalHotkeys();
+      break;
+    case "theme":
+      state.theme = sanitizeTheme(value);
+      break;
+    case "alertsEnabled":
+      state.alertsEnabled = Boolean(value);
+      if (!state.alertsEnabled) quotaAlertEvaluator.reset();
+      break;
+    case "lowQuotaThreshold":
+      if (THRESHOLD_PRESETS.includes(Number(value))) {
+        state.lowQuotaThreshold = Number(value);
+      }
+      break;
+    case "notifyOnReset":
+      state.notifyOnReset = Boolean(value);
+      break;
+    case "launchAtLogin":
+      setLaunchAtLogin(Boolean(value));
+      sendStateToSettings();
+      return true;
+    default:
+      return false;
+  }
+
+  saveState();
+  applyWindowMode();
+  sendStateToRenderer();
+  return true;
+});
+
+ipcMain.on("settings:close", () => {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.close();
+  }
+});
+
 ipcMain.on("widget:quit", () => {
   app.quit();
 });
@@ -1392,31 +1557,7 @@ ipcMain.on("widget:start-update", () => {
 });
 
 function openCredentialsWindow() {
-  if (credentialsWindow && !credentialsWindow.isDestroyed()) {
-    credentialsWindow.show();
-    credentialsWindow.focus();
-    return;
-  }
-  credentialsWindow = new BrowserWindow({
-    width: 420,
-    height: 410,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    title: "OrbitHUD — Provider API Keys",
-    backgroundColor: "#0d1018",
-    icon: getAppIconImage(),
-    webPreferences: {
-      preload: path.join(__dirname, "credentialsPreload.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  credentialsWindow.setMenuBarVisibility(false);
-  credentialsWindow.loadFile(path.join(__dirname, "credentials.html"));
-  credentialsWindow.on("closed", () => {
-    credentialsWindow = null;
-  });
+  openSettingsWindow("providers");
 }
 
 ipcMain.handle("credentials:get-status", () => {
@@ -1439,6 +1580,7 @@ ipcMain.handle("credentials:save-key", (_event, payload) => {
       (id) => state.enabledProviders.includes(id) || id === providerId
     );
     saveState();
+    setupAuthAndDaemonWatchers();
     applyWindowMode();
     sendStateToRenderer();
   }
