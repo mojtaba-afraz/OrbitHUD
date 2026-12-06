@@ -432,9 +432,7 @@ struct ProviderFilterBarView: View {
     private func filterTab(id: String, title: String, providerId: String?, iconColor: Color?, scrollable: Bool) -> some View {
         let isActive = viewModel.activeProviderFilter == id
         return Button {
-            withAnimation(.easeOut(duration: 0.14)) {
-                viewModel.setProviderFilter(id)
-            }
+            viewModel.setProviderFilter(id)
         } label: {
             HStack(spacing: 4) {
                 if let providerId {
@@ -480,7 +478,13 @@ struct QuotaBentoContentListView: View {
             if allGroups.isEmpty && statusCards.isEmpty {
                 emptyStateBento
             } else if visibleGroups.isEmpty && statusCards.isEmpty && !allGroups.isEmpty {
-                allHiddenStateBento
+                if viewModel.activeProviderFilter != "all",
+                   let pid = QuotaProviderID(rawValue: viewModel.activeProviderFilter),
+                   !allGroups.contains(where: { $0.providerId == pid.rawValue }) {
+                    providerUnconfiguredBento(pid)
+                } else {
+                    allHiddenStateBento
+                }
             } else {
                 ForEach(visibleGroups) { group in
                     if group.buckets.count >= 2 {
@@ -642,6 +646,30 @@ struct QuotaBentoContentListView: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func providerUnconfiguredBento(_ provider: QuotaProviderID) -> some View {
+        let accent = UsageWidgetLayout.accentColor(for: provider.rawValue)
+        return GlassBentoCard(palette: palette, cornerRadius: 15, padding: 12) {
+            HStack(spacing: 9) {
+                ProviderLogoView(providerId: provider.rawValue, size: 12, color: accent)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(accent.opacity(0.14))
+                    )
+                Text("\(provider.displayName) — Not connected yet")
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundColor(palette.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Configure") {
+                    viewModel.openSettings(tab: .providers)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
     }

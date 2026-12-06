@@ -45,7 +45,8 @@ struct MenuBarControlView: View {
             footerBar
         }
         .padding(14)
-        .frame(width: 356)
+        .frame(width: 372)
+        .fixedSize(horizontal: false, vertical: true)
         .environment(\.colorScheme, palette.colorScheme)
         .onAppear {
             Task { await viewModel.refreshIfStale(maxAge: 5.0) }
@@ -99,9 +100,7 @@ struct MenuBarControlView: View {
             ForEach(PopoverTab.allCases) { tab in
                 let isActive = activeTab == tab
                 Button {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        activeTab = tab
-                    }
+                    activeTab = tab
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: tab == .usage ? "gauge.with.dots.needle.33percent" : "chart.bar.xaxis")
@@ -131,26 +130,38 @@ struct MenuBarControlView: View {
         )
     }
 
-    // MARK: - Bounded Content Area (Never overflows screen)
+    // MARK: - Bounded Content Area (Never overflows screen or desyncs MenuBarExtra frame)
 
-    private var boundedContentArea: some View {
-        ViewThatFits(in: .vertical) {
-            mainTabContent
-            ScrollView(.vertical, showsIndicators: true) {
-                mainTabContent
-            }
-            .frame(height: 350)
+    private var estimatedUsageContentHeight: CGFloat {
+        let groups = viewModel.visibleQuotaGroups
+        let statusCards = viewModel.visibleStatusCards
+        var h: CGFloat = 0
+        for (idx, group) in groups.enumerated() {
+            h += group.buckets.count >= 2 ? 82 : 72
+            if idx > 0 { h += 9 }
         }
+        for idx in 0..<statusCards.count {
+            if !groups.isEmpty || idx > 0 { h += 9 }
+            h += 44
+        }
+        return h
     }
 
     @ViewBuilder
-    private var mainTabContent: some View {
+    private var boundedContentArea: some View {
         if activeTab == .usage {
             VStack(alignment: .leading, spacing: 9) {
                 if viewModel.enabledProviders.count > 1 {
                     ProviderFilterBarView(viewModel: viewModel)
                 }
-                QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "menubar")
+                if estimatedUsageContentHeight > 330 {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "menubar")
+                    }
+                    .frame(height: 330)
+                } else {
+                    QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "menubar")
+                }
             }
         } else {
             AnalyticsDrawerView(viewModel: viewModel, cardNamespace: "menubar")
@@ -189,15 +200,16 @@ struct MenuBarControlView: View {
                 Button {
                     viewModel.displayMode = mode
                 } label: {
-                    HStack(spacing: 3.5) {
+                    HStack(spacing: 3) {
                         Image(systemName: mode.iconName)
                             .font(.system(size: 9.5, weight: .semibold))
                         Text(shortModeLabel(mode))
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .foregroundColor(isSelected ? palette.primaryText : palette.secondaryText)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 4)
                     .frame(maxWidth: .infinity)
                     .frame(height: 24)
                     .background(
@@ -253,9 +265,7 @@ struct MenuBarControlView: View {
     private var footerBar: some View {
         HStack(spacing: 8) {
             Button {
-                withAnimation(.easeOut(duration: 0.14)) {
-                    activeTab = activeTab == .analytics ? .usage : .analytics
-                }
+                activeTab = activeTab == .analytics ? .usage : .analytics
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chart.bar.xaxis")
