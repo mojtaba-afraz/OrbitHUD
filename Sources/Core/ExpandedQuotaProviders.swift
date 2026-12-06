@@ -52,10 +52,32 @@ private func doubleValue(_ value: Any?) -> Double? {
 // MARK: - GitHub Copilot Quota Fetcher
 
 public final class GitHubCopilotQuotaFetcher {
-    public init() {}
+    private let cacheLock = NSLock()
+    private var cachedKeychainToken: String?
+    private var keychainAccessDenied: Bool = false
+    private let keychainReader: (String) -> KeychainLookupResult
+
+    public init(keychainReader: ((String) -> KeychainLookupResult)? = nil) {
+        self.keychainReader = keychainReader ?? { service in
+            ProviderCredentialStore.readGenericKeychainPasswordDetailed(service: service)
+        }
+    }
+
+    public func clearKeychainDenial() {
+        cacheLock.lock()
+        keychainAccessDenied = false
+        cacheLock.unlock()
+    }
+
+    public func invalidateCachedKeychainToken() {
+        cacheLock.lock()
+        cachedKeychainToken = nil
+        keychainAccessDenied = false
+        cacheLock.unlock()
+    }
 
     public func credentialFingerprint() -> String? {
-        guard let token = discoverAccessToken() else { return nil }
+        guard let token = discoverAccessTokenDetailed(allowKeychainPrompt: false).token else { return nil }
         return expandedProviderFingerprint("copilot:\(token)")
     }
 
@@ -63,36 +85,75 @@ public final class GitHubCopilotQuotaFetcher {
         env: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String? {
+        discoverAccessTokenDetailed(
+            allowKeychainPrompt: true,
+            env: env,
+            homeDirectory: homeDirectory
+        ).token
+    }
+
+    public func discoverAccessTokenDetailed(
+        allowKeychainPrompt: Bool,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> (token: String?, denied: Bool) {
         for key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
             if let val = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty {
-                return val
+                return (val, false)
             }
         }
         if let stored = ProviderCredentialStore.loadKey(for: .githubCopilot) {
-            return stored
+            return (stored, false)
         }
 
         // GitHub CLI (~/.config/gh/hosts.yml)
         let ghHostsURL = homeDirectory.appendingPathComponent(".config/gh/hosts.yml")
         if let raw = try? String(contentsOf: ghHostsURL, encoding: .utf8),
            let token = Self.parseGhHostsYAML(raw) {
-            return token
+            return (token, false)
         }
 
-        // GitHub CLI macOS Keychain fallback
-        if let kcToken = ProviderCredentialStore.readGenericKeychainPassword(service: "gh:github.com") {
-            return kcToken
-        }
-
-        // VS Code / Neovim Copilot hosts.json / apps.json
+        // VS Code / Neovim Copilot hosts.json / apps.json (check before Keychain to avoid prompt)
         for filename in ["hosts.json", "apps.json"] {
             let url = homeDirectory.appendingPathComponent(".config/github-copilot/\(filename)")
             if let raw = try? String(contentsOf: url, encoding: .utf8),
                let token = Self.parseCopilotHostsJSON(raw) {
-                return token
+                return (token, false)
             }
         }
-        return nil
+
+        cacheLock.lock()
+        if let cached = cachedKeychainToken {
+            cacheLock.unlock()
+            return (cached, false)
+        }
+        if !allowKeychainPrompt {
+            let denied = keychainAccessDenied
+            cacheLock.unlock()
+            return (nil, denied)
+        }
+        if keychainAccessDenied {
+            cacheLock.unlock()
+            return (nil, true)
+        }
+        cacheLock.unlock()
+
+        // GitHub CLI macOS Keychain fallback (at most once per session)
+        switch keychainReader("gh:github.com") {
+        case .found(let kcToken):
+            cacheLock.lock()
+            cachedKeychainToken = kcToken
+            keychainAccessDenied = false
+            cacheLock.unlock()
+            return (kcToken, false)
+        case .denied:
+            cacheLock.lock()
+            keychainAccessDenied = true
+            cacheLock.unlock()
+            return (nil, true)
+        case .notFound:
+            return (nil, false)
+        }
     }
 
     public static func parseGhHostsYAML(_ raw: String) -> String? {
@@ -130,7 +191,19 @@ public final class GitHubCopilotQuotaFetcher {
     }
 
     public func fetchLiveQuota() async -> ExternalProviderFetchResult {
-        guard let token = discoverAccessToken() else {
+        let discovery = discoverAccessTokenDetailed(allowKeychainPrompt: true)
+        if discovery.denied {
+            return ExternalProviderFetchResult(
+                groups: [],
+                status: ProviderStatusInfo(
+                    providerId: .githubCopilot,
+                    state: .authRequired,
+                    message: "Keychain access denied — add token in Settings"
+                ),
+                retryAfterSeconds: 3600
+            )
+        }
+        guard let token = discovery.token else {
             return ExternalProviderFetchResult(
                 groups: [],
                 status: ProviderStatusInfo(
@@ -164,6 +237,7 @@ public final class GitHubCopilotQuotaFetcher {
                 )
             }
             if http.statusCode == 401 || http.statusCode == 403 {
+                invalidateCachedKeychainToken()
                 return ExternalProviderFetchResult(
                     groups: [],
                     status: ProviderStatusInfo(

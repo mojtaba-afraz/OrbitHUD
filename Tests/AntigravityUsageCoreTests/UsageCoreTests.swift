@@ -901,4 +901,54 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertEqual(SettingsTab.appearance.title, "Appearance")
         XCTAssertEqual(SettingsTab.alerts.title, "Alerts & Shortcuts")
     }
+
+    func testClaudeCodeKeychainCachingAndDenialBackoff() throws {
+        let fm = FileManager.default
+        let emptyHome = fm.temporaryDirectory.appendingPathComponent("orbithud-empty-home-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: emptyHome, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: emptyHome) }
+
+        var keychainReads = 0
+        var nextResult: KeychainLookupResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-cached-token"}}"#)
+
+        let fetcher = ClaudeCodeQuotaFetcher { _ in
+            keychainReads += 1
+            return nextResult
+        }
+
+        // 1. Background fingerprint check when uncached must NOT prompt Keychain
+        let fpBefore = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: false, homeDirectory: emptyHome)
+        XCTAssertNil(fpBefore.token)
+        XCTAssertFalse(fpBefore.denied)
+        XCTAssertEqual(keychainReads, 0)
+
+        // 2. First active discovery reads Keychain once and caches it
+        let first = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
+        XCTAssertEqual(first.token, "sk-ant-oat01-cached-token")
+        XCTAssertFalse(first.denied)
+        XCTAssertEqual(keychainReads, 1)
+
+        // 3. Subsequent active + fingerprint calls reuse memory cache (0 extra Keychain reads)
+        let second = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
+        let fpAfter = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: false, homeDirectory: emptyHome)
+        XCTAssertEqual(second.token, "sk-ant-oat01-cached-token")
+        XCTAssertEqual(fpAfter.token, "sk-ant-oat01-cached-token")
+        XCTAssertEqual(keychainReads, 1)
+
+        // 4. Invalidation (e.g. 401/403) + denial caches denial until clearKeychainDenial()
+        fetcher.invalidateCachedKeychainToken()
+        nextResult = .denied(-25293)
+        let denied1 = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
+        let denied2 = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
+        XCTAssertNil(denied1.token)
+        XCTAssertTrue(denied1.denied)
+        XCTAssertTrue(denied2.denied)
+        XCTAssertEqual(keychainReads, 2)
+
+        fetcher.clearKeychainDenial()
+        nextResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-refreshed-token"}}"#)
+        let recovered = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
+        XCTAssertEqual(recovered.token, "sk-ant-oat01-refreshed-token")
+        XCTAssertEqual(keychainReads, 3)
+    }
 }

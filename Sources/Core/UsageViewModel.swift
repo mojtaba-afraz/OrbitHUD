@@ -307,6 +307,11 @@ public final class UsageViewModel: ObservableObject {
             }
         } else {
             enabledProviders.insert(provider)
+            if provider == .claudeCode {
+                claudeFetcher.clearKeychainDenial()
+            } else if provider == .githubCopilot {
+                copilotFetcher.clearKeychainDenial()
+            }
         }
         Task { await refreshNow(forceExternal: true) }
     }
@@ -635,10 +640,13 @@ public final class UsageViewModel: ObservableObject {
     }
 
     private func updateAdaptivePollingInterval() {
-        let needsFastRecovery = enabledProviders.contains { pid in
-            guard let state = providerStatuses[pid]?.state else { return false }
+        let needsFastRecovery: Bool = {
+            guard enabledProviders.contains(.antigravity),
+                  let state = providerStatuses[.antigravity]?.state else {
+                return false
+            }
             return state == .authRequired || state == .disconnected
-        }
+        }()
         let targetInterval: TimeInterval = needsFastRecovery ? 3.0 : TimeInterval(refreshIntervalSeconds)
         scheduleTimer(interval: targetInterval)
     }
@@ -742,6 +750,8 @@ public final class UsageViewModel: ObservableObject {
     public func refreshNow(forceExternal: Bool = false, userInitiated: Bool = false) async {
         if userInitiated {
             isManualRefreshing = true
+            claudeFetcher.clearKeychainDenial()
+            copilotFetcher.clearKeychainDenial()
         }
         if isRefreshInFlight {
             pendingRefresh = true

@@ -27,25 +27,26 @@ function parseClaudeCredentialsJson(raw) {
   }
 }
 
-function discoverClaudeCredentials(platform = process.platform, homeDir = os.homedir()) {
-  if (platform === "darwin") {
-    try {
-      const secret = execFileSync(
-        "/usr/bin/security",
-        ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
-        {
-          encoding: "utf8",
-          timeout: 3000,
-          stdio: ["ignore", "pipe", "ignore"],
-        }
-      );
-      const parsed = parseClaudeCredentialsJson(secret);
-      if (parsed) return parsed;
-    } catch {
-      // Fallback to file
-    }
-  }
+let cachedKeychainCreds = null;
+let keychainDenied = false;
 
+function clearClaudeKeychainDenial() {
+  keychainDenied = false;
+}
+
+function invalidateClaudeKeychainCache() {
+  cachedKeychainCreds = null;
+  keychainDenied = false;
+}
+
+function discoverClaudeCredentials(
+  platform = process.platform,
+  homeDir = os.homedir(),
+  options = { allowKeychain: true }
+) {
+  const allowKeychain = options?.allowKeychain !== false;
+
+  // 1. Check silent local credential files first (zero Keychain prompt)
   const candidateFiles = [
     path.join(homeDir, ".claude", ".credentials.json"),
     path.join(homeDir, ".claude", "credentials.json"),
@@ -62,6 +63,32 @@ function discoverClaudeCredentials(platform = process.platform, homeDir = os.hom
       if (parsed) return parsed;
     } catch {
       // ignore
+    }
+  }
+
+  // 2. Return cached macOS Keychain credentials if already unlocked in this session
+  if (platform === "darwin") {
+    if (cachedKeychainCreds) return cachedKeychainCreds;
+    if (!allowKeychain || keychainDenied) return null;
+
+    try {
+      const secret = execFileSync(
+        "/usr/bin/security",
+        ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+        {
+          encoding: "utf8",
+          timeout: 3000,
+          stdio: ["ignore", "pipe", "ignore"],
+        }
+      );
+      const parsed = parseClaudeCredentialsJson(secret);
+      if (parsed) {
+        cachedKeychainCreds = parsed;
+        keychainDenied = false;
+        return parsed;
+      }
+    } catch {
+      keychainDenied = true;
     }
   }
 
@@ -241,6 +268,7 @@ async function fetchClaudeCodeProvider() {
 
   const res = await requestClaudeUsage(creds.accessToken);
   if (res.statusCode === 401 || res.statusCode === 403) {
+    invalidateClaudeKeychainCache();
     return makeProviderResult("claude-code", {
       status: "auth_required",
       message: 'Session expired — run "claude /login"',
@@ -286,7 +314,7 @@ async function fetchClaudeCodeProvider() {
 }
 
 function getClaudeCredentialFingerprint(platform = process.platform, homeDir = os.homedir()) {
-  const creds = discoverClaudeCredentials(platform, homeDir);
+  const creds = discoverClaudeCredentials(platform, homeDir, { allowKeychain: false });
   if (!creds?.accessToken) return null;
   return crypto
     .createHash("sha256")
@@ -298,6 +326,8 @@ function getClaudeCredentialFingerprint(platform = process.platform, homeDir = o
 module.exports = {
   parseClaudeCredentialsJson,
   discoverClaudeCredentials,
+  clearClaudeKeychainDenial,
+  invalidateClaudeKeychainCache,
   getClaudeCredentialFingerprint,
   parseClaudeUsageResponse,
   fetchClaudeCodeProvider,

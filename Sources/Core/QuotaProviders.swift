@@ -116,10 +116,44 @@ public struct ExternalProviderFetchResult {
 // MARK: - Claude Code Quota Fetcher
 
 public final class ClaudeCodeQuotaFetcher {
-    public init() {}
+    private let cacheLock = NSLock()
+    private var cachedKeychainToken: String?
+    private var keychainAccessDenied: Bool = false
+    private let keychainReader: (String) -> KeychainLookupResult
+
+    public init(keychainReader: ((String) -> KeychainLookupResult)? = nil) {
+        self.keychainReader = keychainReader ?? { service in
+            ProviderCredentialStore.readGenericKeychainPasswordDetailed(service: service)
+        }
+    }
+
+    public func clearKeychainDenial() {
+        cacheLock.lock()
+        keychainAccessDenied = false
+        cacheLock.unlock()
+    }
+
+    public func invalidateCachedKeychainToken() {
+        cacheLock.lock()
+        cachedKeychainToken = nil
+        keychainAccessDenied = false
+        cacheLock.unlock()
+    }
 
     public func fetchLiveQuota() async -> ExternalProviderFetchResult {
-        guard let token = discoverAccessToken() else {
+        let discovery = discoverAccessTokenDetailed(allowKeychainPrompt: true)
+        if discovery.denied {
+            return ExternalProviderFetchResult(
+                groups: [],
+                status: ProviderStatusInfo(
+                    providerId: .claudeCode,
+                    state: .authRequired,
+                    message: "Keychain access denied — click Refresh to retry"
+                ),
+                retryAfterSeconds: 3600
+            )
+        }
+        guard let token = discovery.token else {
             return ExternalProviderFetchResult(
                 groups: [],
                 status: ProviderStatusInfo(
@@ -154,6 +188,7 @@ public final class ClaudeCodeQuotaFetcher {
                 )
             }
             if http.statusCode == 401 || http.statusCode == 403 {
+                invalidateCachedKeychainToken()
                 return ExternalProviderFetchResult(
                     groups: [],
                     status: ProviderStatusInfo(
@@ -204,43 +239,66 @@ public final class ClaudeCodeQuotaFetcher {
     }
 
     public func credentialFingerprint() -> String? {
-        guard let token = discoverAccessToken() else { return nil }
+        guard let token = discoverAccessTokenDetailed(allowKeychainPrompt: false).token else { return nil }
         return sha256Fingerprint("claude:\(token)")
     }
 
     public func discoverAccessToken() -> String? {
-        if let keychainRaw = readKeychainPassword(service: "Claude Code-credentials"),
-           let token = Self.parseAccessToken(from: keychainRaw) {
-            return token
-        }
+        discoverAccessTokenDetailed(allowKeychainPrompt: true).token
+    }
 
-        let home = FileManager.default.homeDirectoryForCurrentUser
+    public func discoverAccessTokenDetailed(
+        allowKeychainPrompt: Bool,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> (token: String?, denied: Bool) {
+        // 1. Prefer silent local credential files first (zero Keychain prompt)
         let paths = [
-            home.appendingPathComponent(".claude/.credentials.json"),
-            home.appendingPathComponent(".claude/credentials.json")
+            homeDirectory.appendingPathComponent(".claude/.credentials.json"),
+            homeDirectory.appendingPathComponent(".claude/credentials.json")
         ]
         for path in paths {
             if let raw = try? String(contentsOf: path, encoding: .utf8),
                let token = Self.parseAccessToken(from: raw) {
-                return token
+                return (token, false)
             }
         }
-        return nil
-    }
 
-    private func readKeychainPassword(service: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+        // 2. Return cached Keychain token if already unlocked in this session
+        cacheLock.lock()
+        if let cached = cachedKeychainToken {
+            cacheLock.unlock()
+            return (cached, false)
         }
-        return String(data: data, encoding: .utf8)
+        if !allowKeychainPrompt {
+            let denied = keychainAccessDenied
+            cacheLock.unlock()
+            return (nil, denied)
+        }
+        if keychainAccessDenied {
+            cacheLock.unlock()
+            return (nil, true)
+        }
+        cacheLock.unlock()
+
+        // 3. Query macOS Keychain at most once per session
+        switch keychainReader("Claude Code-credentials") {
+        case .found(let keychainRaw):
+            if let token = Self.parseAccessToken(from: keychainRaw) {
+                cacheLock.lock()
+                cachedKeychainToken = token
+                keychainAccessDenied = false
+                cacheLock.unlock()
+                return (token, false)
+            }
+            return (nil, false)
+        case .denied:
+            cacheLock.lock()
+            keychainAccessDenied = true
+            cacheLock.unlock()
+            return (nil, true)
+        case .notFound:
+            return (nil, false)
+        }
     }
 
     public static func parseAccessToken(from raw: String) -> String? {

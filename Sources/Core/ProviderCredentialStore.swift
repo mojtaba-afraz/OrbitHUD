@@ -1,6 +1,12 @@
 import Foundation
 import Security
 
+public enum KeychainLookupResult: Equatable {
+    case found(String)
+    case notFound
+    case denied(OSStatus)
+}
+
 /// Secure macOS Keychain-backed store for optional user-entered provider API keys / session tokens.
 /// Never writes secrets in plaintext to UserDefaults or disk.
 public enum ProviderCredentialStore {
@@ -44,6 +50,13 @@ public enum ProviderCredentialStore {
     }
 
     public static func readGenericKeychainPassword(service: String, account: String? = nil) -> String? {
+        if case .found(let value) = readGenericKeychainPasswordDetailed(service: service, account: account) {
+            return value
+        }
+        return nil
+    }
+
+    public static func readGenericKeychainPasswordDetailed(service: String, account: String? = nil) -> KeychainLookupResult {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -55,11 +68,17 @@ public enum ProviderCredentialStore {
         }
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data,
+        if status == errSecItemNotFound {
+            return .notFound
+        }
+        if status != errSecSuccess {
+            return .denied(status)
+        }
+        guard let data = result as? Data,
               let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !str.isEmpty else {
-            return nil
+            return .notFound
         }
-        return str
+        return .found(str)
     }
 }

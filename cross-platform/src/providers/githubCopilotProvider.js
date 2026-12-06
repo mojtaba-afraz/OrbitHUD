@@ -46,7 +46,17 @@ function parseCopilotHostsJson(raw) {
   return null;
 }
 
-function discoverCopilotToken(env = process.env, homeDir = os.homedir(), platform = process.platform) {
+let cachedCopilotKeychainToken = null;
+let copilotKeychainDenied = false;
+
+function discoverCopilotToken(
+  env = process.env,
+  homeDir = os.homedir(),
+  platform = process.platform,
+  options = { allowKeychain: true }
+) {
+  const allowKeychain = options?.allowKeychain !== false;
+
   for (const key of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
     if (env[key] && String(env[key]).trim()) {
       return String(env[key]).trim();
@@ -70,19 +80,6 @@ function discoverCopilotToken(env = process.env, homeDir = os.homedir(), platfor
     }
   }
 
-  if (platform === "darwin") {
-    try {
-      const secret = execFileSync(
-        "/usr/bin/security",
-        ["find-generic-password", "-s", "gh:github.com", "-w"],
-        { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "ignore"] }
-      ).trim();
-      if (secret) return secret;
-    } catch {
-      // ignore
-    }
-  }
-
   const copilotConfigDirs = [path.join(homeDir, ".config", "github-copilot")];
   if (env.LOCALAPPDATA) {
     copilotConfigDirs.push(path.join(env.LOCALAPPDATA, "github-copilot"));
@@ -98,6 +95,26 @@ function discoverCopilotToken(env = process.env, homeDir = os.homedir(), platfor
       } catch {
         // ignore
       }
+    }
+  }
+
+  if (platform === "darwin") {
+    if (cachedCopilotKeychainToken) return cachedCopilotKeychainToken;
+    if (!allowKeychain || copilotKeychainDenied) return null;
+
+    try {
+      const secret = execFileSync(
+        "/usr/bin/security",
+        ["find-generic-password", "-s", "gh:github.com", "-w"],
+        { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "ignore"] }
+      ).trim();
+      if (secret) {
+        cachedCopilotKeychainToken = secret;
+        copilotKeychainDenied = false;
+        return secret;
+      }
+    } catch {
+      copilotKeychainDenied = true;
     }
   }
 
@@ -264,6 +281,8 @@ async function fetchGitHubCopilotProvider() {
 
   const res = await requestCopilotUser(token);
   if (res.statusCode === 401 || res.statusCode === 403) {
+    cachedCopilotKeychainToken = null;
+    copilotKeychainDenied = false;
     return makeProviderResult("github-copilot", {
       status: "auth_required",
       message: 'Copilot token unauthorized — re-run "gh auth login"',
@@ -306,7 +325,7 @@ async function fetchGitHubCopilotProvider() {
 }
 
 function getCopilotCredentialFingerprint() {
-  const token = discoverCopilotToken();
+  const token = discoverCopilotToken(process.env, os.homedir(), process.platform, { allowKeychain: false });
   if (!token) return null;
   return crypto.createHash("sha256").update(`copilot:${token}`).digest("hex").slice(0, 24);
 }
