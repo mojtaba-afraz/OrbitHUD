@@ -406,10 +406,15 @@ public enum AutoUpdater {
         let path = bundleURL.path
         if bundleURL.pathExtension.lowercased() == "app",
            !path.hasPrefix("/Volumes/"),
+           !path.contains("/AppTranslocation/"),
            fileManager.isWritableFile(atPath: bundleURL.deletingLastPathComponent().path) {
             return path
         }
-        return "/Applications/OrbitHUD.app"
+        if fileManager.isWritableFile(atPath: "/Applications") {
+            return "/Applications/OrbitHUD.app"
+        }
+        let userApps = fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Applications/OrbitHUD.app").path
+        return userApps
     }
 
     /// Escapes a string for safe inclusion as a POSIX single-quoted shell argument.
@@ -419,7 +424,7 @@ public enum AutoUpdater {
 
     /// Builds a detached POSIX `/bin/sh` script that waits for `pid` to exit, extracts the verified
     /// `.zip` via `ditto`, swaps `OrbitHUD.app` with rollback protection, strips quarantine xattrs,
-    /// relaunches OrbitHUD, and removes temporary files.
+    /// refreshes LaunchServices, relaunches OrbitHUD (even on rollback), and removes temporary files.
     public static func buildMacOSInstallScript(
         downloadedZipPath: String,
         extractDir: String,
@@ -433,41 +438,61 @@ public enum AutoUpdater {
         let qBackup = shellSingleQuote(targetAppPath + ".backup")
         let qScript = shellSingleQuote(scriptPath)
 
-        var lines: [String] = ["#!/bin/sh"]
+        var lines: [String] = [
+            "#!/bin/sh",
+            "echo \"[OrbitHUD updater] $(date) target=\(targetAppPath) pid=\(pid)\""
+        ]
         if pid > 0 {
             lines.append("WAIT_COUNT=0")
             lines.append("while kill -0 \(pid) 2>/dev/null && [ \"$WAIT_COUNT\" -lt 15 ]; do")
             lines.append("  sleep 1")
             lines.append("  WAIT_COUNT=$((WAIT_COUNT + 1))")
             lines.append("done")
+            lines.append("sleep 1")
         } else {
             lines.append("sleep 2")
         }
 
         lines.append(contentsOf: [
+            "RELAUNCHED=0",
             "mkdir -p \(qExtract)",
+            "mkdir -p \"$(dirname \(qTarget))\"",
             "if ditto -xk \(qZip) \(qExtract); then",
             "  NEW_APP=\(qExtract)'/OrbitHUD.app'",
-            "  if [ -d \"$NEW_APP\" ]; then",
+            "  if [ ! -d \"$NEW_APP\" ]; then",
+            "    NEW_APP=\"$(find \(qExtract) -maxdepth 2 -name '*.app' -type d | head -n 1)\"",
+            "  fi",
+            "  if [ -n \"$NEW_APP\" ] && [ -d \"$NEW_APP\" ]; then",
             "    xattr -dr com.apple.quarantine \"$NEW_APP\" 2>/dev/null || true",
+            "    xattr -dr com.apple.provenance \"$NEW_APP\" 2>/dev/null || true",
             "    rm -rf \(qBackup)",
             "    if [ -d \(qTarget) ]; then",
-            "      mv \(qTarget) \(qBackup)",
+            "      mv \(qTarget) \(qBackup) || echo \"[OrbitHUD updater] failed to backup existing app\"",
             "    fi",
-            "    if mv \"$NEW_APP\" \(qTarget); then",
+            "    if mv \"$NEW_APP\" \(qTarget) || ditto \"$NEW_APP\" \(qTarget); then",
             "      rm -rf \(qBackup)",
-            "      open -n \(qTarget)",
+            "      /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \(qTarget) 2>/dev/null || true",
+            "      open -n \(qTarget) && RELAUNCHED=1",
             "    elif [ -d \(qBackup) ]; then",
             "      mv \(qBackup) \(qTarget)",
+            "      open -n \(qTarget) && RELAUNCHED=1",
             "    fi",
+            "  else",
+            "    echo \"[OrbitHUD updater] extracted .app not found in \(extractDir)\"",
             "  fi",
+            "else",
+            "  echo \"[OrbitHUD updater] ditto extraction failed\"",
+            "fi",
+            "if [ \"$RELAUNCHED\" -eq 0 ] && [ -d \(qTarget) ]; then",
+            "  open -n \(qTarget) || true",
             "fi",
             "rm -rf \(qExtract) \(qZip) \(qScript)"
         ])
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// Writes the detached macOS swap script to `/tmp` and launches it so the app can exit cleanly.
+    /// Writes the detached macOS swap script to `/tmp` and launches it truly detached via `nohup`
+    /// with diagnostic logging so the app can exit cleanly without taking the updater down.
     public static func launchDetachedMacOSInstaller(
         downloadedZipURL: URL,
         targetAppPath: String = resolveTargetAppBundlePath(),
@@ -477,6 +502,11 @@ public enum AutoUpdater {
         let tempDir = FileManager.default.temporaryDirectory
         let extractDir = tempDir.appendingPathComponent("orbithud-extract-\(token)").path
         let scriptURL = tempDir.appendingPathComponent("orbithud-update-\(token).sh")
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+        try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        let logPath = FileManager.default.isWritableFile(atPath: logsDir.path)
+            ? logsDir.appendingPathComponent("OrbitHUD-updater.log").path
+            : tempDir.appendingPathComponent("orbithud-updater.log").path
 
         let script = buildMacOSInstallScript(
             downloadedZipPath: downloadedZipURL.path,
@@ -490,13 +520,15 @@ public enum AutoUpdater {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
+            let wrapperCmd = "nohup /bin/sh \(shellSingleQuote(scriptURL.path)) >> \(shellSingleQuote(logPath)) 2>&1 </dev/null &"
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = [scriptURL.path]
+            process.arguments = ["-c", wrapperCmd]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try process.run()
+            process.waitUntilExit()
         } catch {
             throw AutoUpdaterError.installLaunchFailed(error.localizedDescription)
         }

@@ -420,6 +420,9 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertTrue(script.contains("mv '/Applications/OrbitHUD.app' '/Applications/OrbitHUD.app.backup'"))
         XCTAssertTrue(script.contains("open -n '/Applications/OrbitHUD.app'"))
         XCTAssertTrue(script.contains("xattr -dr com.apple.quarantine"))
+        XCTAssertTrue(script.contains("xattr -dr com.apple.provenance"))
+        XCTAssertTrue(script.contains("lsregister -f '/Applications/OrbitHUD.app'"))
+        XCTAssertTrue(script.contains("if [ \"$RELAUNCHED\" -eq 0 ] && [ -d '/Applications/OrbitHUD.app' ]; then"))
     }
 
     func testAutoUpdaterResolveTargetAppBundlePath() throws {
@@ -433,6 +436,9 @@ final class UsageCoreTests: XCTestCase {
 
         let dmgApp = URL(fileURLWithPath: "/Volumes/OrbitHUD/OrbitHUD.app")
         XCTAssertEqual(AutoUpdater.resolveTargetAppBundlePath(bundleURL: dmgApp), "/Applications/OrbitHUD.app")
+
+        let translocatedApp = URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/ABC/d/OrbitHUD.app")
+        XCTAssertEqual(AutoUpdater.resolveTargetAppBundlePath(bundleURL: translocatedApp), "/Applications/OrbitHUD.app")
 
         let nonApp = tempDir.appendingPathComponent("AntigravityUsageWidget")
         XCTAssertEqual(AutoUpdater.resolveTargetAppBundlePath(bundleURL: nonApp), "/Applications/OrbitHUD.app")

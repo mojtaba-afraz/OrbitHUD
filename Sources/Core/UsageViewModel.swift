@@ -602,6 +602,7 @@ public final class UsageViewModel: ObservableObject {
 
             updateState = .installing(version: release.latestVersion)
             try AutoUpdater.launchDetachedMacOSInstaller(downloadedZipURL: downloadedURL)
+            try? await Task.sleep(nanoseconds: 150_000_000)
             onRequestAppTerminate?()
         } catch {
             try? FileManager.default.removeItem(at: downloadDir)

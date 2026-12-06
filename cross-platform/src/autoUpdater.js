@@ -416,9 +416,15 @@ function buildWindowsPortableUpdateScript({ downloadedPath, portableTarget, pid 
 
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
+    "$log = Join-Path $env:TEMP 'orbithud-updater.log'",
+    "\"[OrbitHUD updater] $(Get-Date -Format o) portable=$dst\" | Out-File -FilePath $log -Append -Encoding utf8",
     ...(safePid > 0
       ? [`Wait-Process -Id ${safePid} -Timeout 15 -ErrorAction SilentlyContinue`]
       : []),
+    "for ($w = 0; $w -lt 16; $w++) {",
+    "  if (-not (Get-Process -Name 'OrbitHUD' -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 500",
+    "}",
     "Start-Sleep -Milliseconds 500",
     `$src = '${escapedDownloaded}'`,
     `$dst = '${escapedTarget}'`,
@@ -440,9 +446,9 @@ function buildWindowsPortableUpdateScript({ downloadedPath, portableTarget, pid 
 
 /**
  * Builds a headless Windows PowerShell script that waits for the exiting OrbitHUD PID
- * using native `Wait-Process` (no cmd.exe / tasklist / find / ping child consoles),
- * runs the NSIS setup silently (`/S`) with a hard timeout, and explicitly relaunches
- * the installed OrbitHUD executable (since NSIS `/S` skips runAfterFinish).
+ * and any child Electron processes using native `Wait-Process`, runs the NSIS setup
+ * silently (`/S`) with a hard timeout, polls candidate install locations, and
+ * always relaunches OrbitHUD so the app never disappears silently.
  */
 function buildWindowsNsisUpdateScript({ downloadedPath, execPath, pid }) {
   const safePid = Number.isInteger(pid) && pid > 0 ? pid : 0;
@@ -451,22 +457,42 @@ function buildWindowsNsisUpdateScript({ downloadedPath, execPath, pid }) {
 
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
+    "$log = Join-Path $env:TEMP 'orbithud-updater.log'",
     ...(safePid > 0
       ? [`Wait-Process -Id ${safePid} -Timeout 15 -ErrorAction SilentlyContinue`]
       : []),
+    "for ($w = 0; $w -lt 16; $w++) {",
+    "  if (-not (Get-Process -Name 'OrbitHUD' -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 500",
+    "}",
     "Start-Sleep -Milliseconds 500",
     `$setup = '${escapedDownloaded}'`,
+    `$target = '${escapedExec}'`,
+    "\"[OrbitHUD updater] $(Get-Date -Format o) setup=$setup target=$target\" | Out-File -FilePath $log -Append -Encoding utf8",
     "$installer = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru",
     "if ($installer) {",
     "  Wait-Process -Id $installer.Id -Timeout 120 -ErrorAction SilentlyContinue",
     "}",
-    "Start-Sleep -Milliseconds 500",
-    `$target = '${escapedExec}'`,
-    "if (-not $target -or -not (Test-Path -LiteralPath $target)) {",
-    "  $target = Join-Path $env:LOCALAPPDATA 'Programs\\OrbitHUD\\OrbitHUD.exe'",
+    "$candidates = @(",
+    "  $target,",
+    "  (Join-Path $env:LOCALAPPDATA 'Programs\\OrbitHUD\\OrbitHUD.exe'),",
+    "  (Join-Path $env:LOCALAPPDATA 'Programs\\orbithud\\OrbitHUD.exe'),",
+    "  (Join-Path $env:ProgramFiles 'OrbitHUD\\OrbitHUD.exe')",
+    ")",
+    "$launchPath = $null",
+    "for ($r = 0; $r -lt 30; $r++) {",
+    "  foreach ($c in $candidates) {",
+    "    if ($c -and (Test-Path -LiteralPath $c)) { $launchPath = $c; break }",
+    "  }",
+    "  if ($launchPath) { break }",
+    "  Start-Sleep -Milliseconds 500",
     "}",
-    "if (Test-Path -LiteralPath $target) {",
-    "  Start-Process -FilePath $target",
+    "if (-not $launchPath -and $target -and (Test-Path -LiteralPath $target)) { $launchPath = $target }",
+    "if ($launchPath) {",
+    "  \"[OrbitHUD updater] launching $launchPath\" | Out-File -FilePath $log -Append -Encoding utf8",
+    "  Start-Process -FilePath $launchPath",
+    "} else {",
+    "  \"[OrbitHUD updater] relaunch target not found\" | Out-File -FilePath $log -Append -Encoding utf8",
     "}",
     "Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue",
     "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
@@ -487,12 +513,12 @@ function buildLinuxAppImageUpdateScript({ downloadedPath, appImageTarget, pid, s
           "  sleep 1",
           "  WAIT_COUNT=$((WAIT_COUNT + 1))",
           "done",
+          "sleep 1",
         ]
       : ["sleep 2"]),
-    `mv -f "${downloadedPath}" "${appImageTarget}"`,
-    `chmod +x "${appImageTarget}"`,
+    `(mv -f "${downloadedPath}" "${appImageTarget}" || cp -f "${downloadedPath}" "${appImageTarget}") && chmod +x "${appImageTarget}"`,
     `nohup "${appImageTarget}" >/dev/null 2>&1 </dev/null &`,
-    `rm -f "${shPath}"`,
+    `rm -f "${downloadedPath}" "${shPath}"`,
   ].join("\n");
 }
 
@@ -507,6 +533,7 @@ function buildMacZipUpdateScript({
   shPath,
 }) {
   const safePid = Number.isInteger(pid) && pid > 0 ? pid : 0;
+  const backupPath = `${appBundlePath}.backup`;
   return [
     "#!/bin/sh",
     ...(safePid > 0
@@ -516,14 +543,28 @@ function buildMacZipUpdateScript({
           "  sleep 1",
           "  WAIT_COUNT=$((WAIT_COUNT + 1))",
           "done",
+          "sleep 1",
         ]
       : ["sleep 2"]),
+    "RELAUNCHED=0",
     `mkdir -p "${extractDir}"`,
-    `ditto -xk "${downloadedPath}" "${extractDir}"`,
-    `if [ -d "${extractDir}/OrbitHUD.app" ]; then`,
-    `  rm -rf "${appBundlePath}"`,
-    `  mv "${extractDir}/OrbitHUD.app" "${appBundlePath}"`,
-    `  open -n "${appBundlePath}"`,
+    `if ditto -xk "${downloadedPath}" "${extractDir}"; then`,
+    `  if [ -d "${extractDir}/OrbitHUD.app" ]; then`,
+    `    xattr -dr com.apple.quarantine "${extractDir}/OrbitHUD.app" 2>/dev/null || true`,
+    `    rm -rf "${backupPath}"`,
+    `    if [ -d "${appBundlePath}" ]; then mv "${appBundlePath}" "${backupPath}"; fi`,
+    `    if mv "${extractDir}/OrbitHUD.app" "${appBundlePath}" || ditto "${extractDir}/OrbitHUD.app" "${appBundlePath}"; then`,
+    `      rm -rf "${backupPath}"`,
+    `      /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${appBundlePath}" 2>/dev/null || true`,
+    `      open -n "${appBundlePath}" && RELAUNCHED=1`,
+    `    elif [ -d "${backupPath}" ]; then`,
+    `      mv "${backupPath}" "${appBundlePath}"`,
+    `      open -n "${appBundlePath}" && RELAUNCHED=1`,
+    "    fi",
+    "  fi",
+    "fi",
+    `if [ "$RELAUNCHED" -eq 0 ] && [ -d "${appBundlePath}" ]; then`,
+    `  open -n "${appBundlePath}" || true`,
     "fi",
     `rm -rf "${extractDir}" "${downloadedPath}" "${shPath}"`,
   ].join("\n");

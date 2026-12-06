@@ -557,7 +557,10 @@ console.log("  ✓ Antigravity auth_required vs connected classification passed"
     ),
     "Windows NSIS script must escape single quotes in paths"
   );
-  assert.ok(winNsisScript.includes("Start-Process -FilePath $target"));
+  assert.ok(winNsisScript.includes("Get-Process -Name 'OrbitHUD'"));
+  assert.ok(winNsisScript.includes("orbithud-updater.log"));
+  assert.ok(winNsisScript.includes("Programs\\orbithud\\OrbitHUD.exe"));
+  assert.ok(winNsisScript.includes("Start-Process -FilePath $launchPath"));
 
   const winPortableScript = buildWindowsPortableUpdateScript({
     downloadedPath: "C:\\Temp\\OrbitHUD-Windows-Portable.exe",
