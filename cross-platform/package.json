@@ -1,6 +1,6 @@
 {
   "name": "orbithud",
-  "version": "1.4.5",
+  "version": "1.5.0",
   "description": "OrbitHUD — Local AI Quota Manager & Smart Account Switcher for 7 AI coding tools (macOS, Windows, Linux)",
   "main": "src/main.js",
   "scripts": {
