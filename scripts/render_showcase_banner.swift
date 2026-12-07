@@ -105,7 +105,21 @@ struct ShowcaseBannerRenderer {
         let compactSnapshot = AntigravityUsageSnapshot(
             timestamp: now,
             isLanguageServerConnected: true,
-            quotaGroups: snapshot.quotaGroups,
+            quotaGroups: [
+                snapshot.quotaGroups[0],
+                QuotaGroup(
+                    id: "claude-code::primary",
+                    providerId: QuotaProviderID.claudeCode.rawValue,
+                    displayName: "Claude Code",
+                    buckets: [snapshot.quotaGroups[1].buckets[0]]
+                ),
+                QuotaGroup(
+                    id: "codex::primary",
+                    providerId: QuotaProviderID.codex.rawValue,
+                    displayName: "Codex CLI",
+                    buckets: [snapshot.quotaGroups[2].buckets[0]]
+                )
+            ],
             modelQuotas: [],
             tokenUsage: TokenUsageSummary(),
             statusMessage: "Live"
@@ -113,7 +127,7 @@ struct ShowcaseBannerRenderer {
 
         let personalAccount = AntigravityAccountProfile(
             id: "acc_personal",
-            label: "Personal · Free",
+            label: "Personal",
             email: "personal@gmail.com",
             plan: "Free",
             isActive: false,
@@ -126,7 +140,7 @@ struct ShowcaseBannerRenderer {
         let accounts: [AntigravityAccountProfile] = [
             AntigravityAccountProfile(
                 id: "acc_work",
-                label: "Work · Pro",
+                label: "Work",
                 email: "work@acme.dev",
                 plan: "Pro",
                 isActive: true,
@@ -138,7 +152,7 @@ struct ShowcaseBannerRenderer {
             personalAccount,
             AntigravityAccountProfile(
                 id: "acc_backup",
-                label: "Backup · Pro",
+                label: "Backup",
                 email: "backup@acme.dev",
                 plan: "Pro",
                 isActive: false,
@@ -226,7 +240,16 @@ struct ShowcaseBannerRenderer {
         let cornerRadius: CGFloat = viewModel.isCompactMode ? 22 : 24
         let wrapped = ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.92))
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.063, green: 0.082, blue: 0.129).opacity(0.86),
+                            Color(red: 0.031, green: 0.043, blue: 0.071).opacity(0.92)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
             UsageWidgetView(viewModel: viewModel, windowRole: .floatingHUD)
         }
         .frame(width: size.width, height: size.height)
@@ -237,12 +260,14 @@ struct ShowcaseBannerRenderer {
         hosting.appearance = NSAppearance(named: .darkAqua)
         hosting.wantsLayer = true
 
+        let screenOrigin = NSScreen.main?.frame.origin ?? .zero
         let window = NSWindow(
-            contentRect: CGRect(x: -5000, y: -5000, width: size.width, height: size.height),
+            contentRect: CGRect(origin: screenOrigin, size: size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.appearance = NSAppearance(named: .darkAqua)
@@ -251,6 +276,10 @@ struct ShowcaseBannerRenderer {
 
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         hosting.layoutSubtreeIfNeeded()
+        hideVisualEffectViews(in: hosting)
+        if let rootLayer = hosting.layer {
+            applyContentsScale(scale, to: rootLayer)
+        }
 
         let pixelW = Int(size.width * scale)
         let pixelH = Int(size.height * scale)
@@ -273,6 +302,20 @@ struct ShowcaseBannerRenderer {
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         window.close()
         return rep.cgImage
+    }
+
+    static func hideVisualEffectViews(in view: NSView) {
+        if view is NSVisualEffectView {
+            view.isHidden = true
+        }
+        for subview in view.subviews {
+            hideVisualEffectViews(in: subview)
+        }
+    }
+
+    static func applyContentsScale(_ scale: CGFloat, to layer: CALayer) {
+        layer.contentsScale = scale
+        layer.sublayers?.forEach { applyContentsScale(scale, to: $0) }
     }
 
     static func renderShowcase(
@@ -437,7 +480,6 @@ struct ShowcaseBannerRenderer {
     }
 
     static func drawBackdrop(_ ctx: CGContext, width: Int, height: Int, backdropCG: CGImage?) {
-        let rect = CGRect(x: 0, y: 0, width: width, height: height)
         let cs = CGColorSpaceCreateDeviceRGB()
 
         if let backdropCG {
