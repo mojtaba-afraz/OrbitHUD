@@ -159,3 +159,74 @@ struct ThemePalette {
         }
     }
 }
+
+/// SwiftUI vector view of the project's official `assets/logo.svg` (emerald-cyan outer orbital arc,
+/// indigo-sky inner orbital arc, and luminous 4-point center core).
+struct OrbitHUDLogoVectorView: View {
+    var size: CGFloat = 16
+
+    var body: some View {
+        ZStack {
+            // Outer orbital track
+            Circle()
+                .stroke(Color.white.opacity(0.16), lineWidth: size * 0.11)
+
+            // Outer active orbital arc (Emerald -> Cyan)
+            Circle()
+                .trim(from: 0, to: 0.78)
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.24, green: 0.86, blue: 0.58),
+                            Color(red: 0.13, green: 0.83, blue: 0.93)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: size * 0.11, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+
+            // Inner active orbital arc (Sky -> Indigo)
+            Circle()
+                .trim(from: 0, to: 0.68)
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.22, green: 0.74, blue: 0.97),
+                            Color(red: 0.51, green: 0.55, blue: 0.97)
+                        ],
+                        startPoint: .bottomLeading,
+                        endPoint: .topTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: size * 0.085, lineCap: .round)
+                )
+                .frame(width: size * 0.66, height: size * 0.66)
+                .rotationEffect(.degrees(-45))
+
+            // Center 4-point sparkle core
+            OrbitHUDSparkleCoreShape()
+                .fill(Color.white)
+                .frame(width: size * 0.42, height: size * 0.42)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct OrbitHUDSparkleCoreShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let r = min(rect.width, rect.height) / 2.0
+        let c = r * 0.18
+
+        var path = Path()
+        path.move(to: CGPoint(x: cx, y: cy - r))
+        path.addQuadCurve(to: CGPoint(x: cx + r, y: cy), control: CGPoint(x: cx + c, y: cy - c))
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy + r), control: CGPoint(x: cx + c, y: cy + c))
+        path.addQuadCurve(to: CGPoint(x: cx - r, y: cy), control: CGPoint(x: cx - c, y: cy + c))
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy - r), control: CGPoint(x: cx - c, y: cy - c))
+        path.closeSubpath()
+        return path
+    }
+}

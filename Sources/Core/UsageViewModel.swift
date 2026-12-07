@@ -597,6 +597,73 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
+    private init(
+        previewSnapshot: AntigravityUsageSnapshot,
+        enabledProviders: Set<QuotaProviderID>,
+        activeProviderFilter: String,
+        isCompactMode: Bool,
+        selectedTheme: HUDTheme,
+        accountSwitcherEnabled: Bool,
+        isAccountPoolExpanded: Bool,
+        savedAccounts: [AntigravityAccountProfile],
+        suggestedSwitchTarget: AntigravityAccountProfile?,
+        providerStatuses: [QuotaProviderID: ProviderStatusInfo]
+    ) {
+        self.snapshot = previewSnapshot
+        self.displayMode = .floatingHUD
+        self.lastVisibleDisplayMode = .floatingHUD
+        self.isCompactMode = isCompactMode
+        self.isDesktopPositionLocked = false
+        self.windowOpacity = 0.96
+        self.refreshIntervalSeconds = RefreshIntervalPreset.defaultSeconds
+        self.primaryQuotaSelection = .autoLowest
+        self.toggleVisibilityHotkey = .optionShiftO
+        self.toggleCompactHotkey = .off
+        self.isAnalyticsDrawerOpen = false
+        self.selectedTheme = selectedTheme
+        self.hiddenGroupIds = []
+        self.enabledProviders = enabledProviders
+        self.activeProviderFilter = activeProviderFilter
+        self.providerStatuses = providerStatuses
+        self.launchAtLogin = false
+        self.quotaAlertsEnabled = false
+        self.lowQuotaAlertThreshold = 20
+        self.notifyOnQuotaReset = true
+        self.accountSwitcherEnabled = accountSwitcherEnabled
+        self.isAccountPoolExpanded = isAccountPoolExpanded
+        self.savedAccounts = savedAccounts
+        self.accountSwitchMode = .suggest
+        self.accountSwitchThresholdPercent = 10
+        self.suggestedSwitchTarget = suggestedSwitchTarget
+        self.didFinishInit = true
+    }
+
+    public static func makePreview(
+        snapshot: AntigravityUsageSnapshot,
+        enabledProviders: Set<QuotaProviderID>,
+        activeProviderFilter: String = "all",
+        isCompactMode: Bool = false,
+        selectedTheme: HUDTheme = .obsidian,
+        accountSwitcherEnabled: Bool = true,
+        isAccountPoolExpanded: Bool = true,
+        savedAccounts: [AntigravityAccountProfile] = [],
+        suggestedSwitchTarget: AntigravityAccountProfile? = nil,
+        providerStatuses: [QuotaProviderID: ProviderStatusInfo] = [:]
+    ) -> UsageViewModel {
+        UsageViewModel(
+            previewSnapshot: snapshot,
+            enabledProviders: enabledProviders,
+            activeProviderFilter: activeProviderFilter,
+            isCompactMode: isCompactMode,
+            selectedTheme: selectedTheme,
+            accountSwitcherEnabled: accountSwitcherEnabled,
+            isAccountPoolExpanded: isAccountPoolExpanded,
+            savedAccounts: savedAccounts,
+            suggestedSwitchTarget: suggestedSwitchTarget,
+            providerStatuses: providerStatuses
+        )
+    }
+
     deinit {
         refreshTimer?.invalidate()
         updateCheckTimer?.invalidate()
