@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=OrbitHUD
-Comment=Zero-Gravity Glassmorphic Usage & Quota HUD for Google Antigravity, Claude Code, and Codex CLI
+Comment=Local AI Quota Manager & Smart Account Switcher for 7 AI coding tools
 Exec=/usr/bin/orbithud %U
 Icon=orbithud
 Terminal=false

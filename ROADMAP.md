@@ -40,6 +40,19 @@ Focus: Deeper usage insights, visual customization, and broader opt-in AI coding
 
 ---
 
+## 🔀 v1.5.0 — Active Quota Management & Multi-Account Switching
+
+Focus: Evolving from passive quota monitoring into active multi-account capacity management — with zero proxy and zero chat loss.
+
+| Status | Feature | Platforms | Notes |
+| :---: | :--- | :--- | :--- |
+| ✅ | **Encrypted Multi-Account Vault** (macOS Keychain / Electron `safeStorage`, zero proxy) | macOS, Win/Linux | Antigravity |
+| ✅ | **Aggregate Pool + Individual Per-Account Usage Cards** in Usage Tab | macOS, Win/Linux | Antigravity |
+| ✅ | **1-Click Smart Switch & Configurable Auto-Switch Failover** | macOS, Win/Linux | Antigravity |
+| ⬜ | **Multi-Account Switching & Quota Pooling for Claude Code & OpenAI Codex CLI** | macOS, Win/Linux | Planned |
+
+---
+
 ## 🚀 [v2.0.0 — Native WidgetKit & Multi-Arch](https://github.com/mojtaba-afraz/OrbitHUD/milestone/3)
 
 Focus: Deep OS integration and full ARM64 distribution.

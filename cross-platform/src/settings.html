@@ -59,7 +59,7 @@
     }
     .tab-bar {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 4px;
       margin: 12px 18px 10px;
       padding: 3px;
@@ -136,7 +136,7 @@
       cursor: pointer;
     }
     .seg-btn.active { background: var(--control-active); color: var(--text); }
-    select, input[type="password"] {
+    select, input[type="password"], input[type="text"] {
       background: var(--control);
       border: 1px solid var(--border);
       border-radius: 7px;
@@ -199,6 +199,7 @@
   <div class="tab-bar">
     <button class="tab-btn active" data-tab="general">General</button>
     <button class="tab-btn" data-tab="providers">Providers</button>
+    <button class="tab-btn" data-tab="accounts">Accounts</button>
     <button class="tab-btn" data-tab="appearance">Appearance</button>
     <button class="tab-btn" data-tab="alerts">Alerts &amp; Shortcuts</button>
   </div>
@@ -209,6 +210,18 @@
     let snapshot = null;
     let activeTab = "general";
     let expandedKeyProvider = null;
+    let renamingAccountId = null;
+    let confirmingSwitchAccountId = null;
+    let confirmingDeleteAccountId = null;
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
 
     const AUTH_HINTS = {
       antigravity: "Local Antigravity language server (127.0.0.1)",
@@ -602,6 +615,164 @@
       `;
     }
 
+    function renderAccounts() {
+      const s = snapshot;
+      const enabled = Boolean(s.accountSwitcherEnabled);
+      const accounts = s.savedAccounts || [];
+      const mode = s.accountSwitchMode || "off";
+      const threshold = s.accountSwitchThresholdPercent || 5;
+
+      const noticeHtml = s.accountSwitcherError
+        ? `<div class="card" style="border-color:rgba(250,184,56,0.5);background:rgba(250,184,56,0.1)">
+            <div class="row">
+              <span style="font-size:11px">⚠️ ${escapeHtml(s.accountSwitcherError)}</span>
+              <button class="btn" id="btn-clear-acct-banner">Dismiss</button>
+            </div>
+          </div>`
+        : s.accountSwitcherNotice
+        ? `<div class="card" style="border-color:rgba(61,219,148,0.45);background:rgba(61,219,148,0.1)">
+            <div class="row">
+              <span style="font-size:11px">✓ ${escapeHtml(s.accountSwitcherNotice)}</span>
+              <button class="btn" id="btn-clear-acct-banner">Dismiss</button>
+            </div>
+          </div>`
+        : "";
+
+      const awaitingHtml = s.isAwaitingNewAccountLogin
+        ? `<div class="card" style="border-color:rgba(56,189,248,0.45);background:rgba(56,189,248,0.1)">
+            <div class="row">
+              <span style="font-size:11px">Waiting for new Google sign-in inside Antigravity...</span>
+              <button class="btn" id="btn-cancel-add-acct">Cancel</button>
+            </div>
+          </div>`
+        : "";
+
+      const cardsHtml = accounts.length === 0
+        ? `<div class="row-sub">No saved accounts yet. Click "Snapshot Current" while signed into Antigravity.</div>`
+        : accounts.map((acc) => {
+            const st = acc.status || "ready";
+            const stClass = st === "active" ? "healthy" : st === "ready" ? "cyan" : "warn";
+            const stLabel = st === "active" ? "Active" : st === "ready" ? "Ready" : st === "needs_relogin" ? "Re-login" : "Cooldown";
+            const isRenaming = renamingAccountId === acc.id;
+            const isConfirmSwitch = confirmingSwitchAccountId === acc.id;
+            const isConfirmDelete = confirmingDeleteAccountId === acc.id;
+
+            const headerLeftHtml = isRenaming
+              ? `<div style="display:flex;align-items:center;gap:6px;flex:1">
+                  <input type="text" id="rename-in-${acc.id}" value="${escapeHtml(acc.label)}" style="flex:1;min-width:120px" />
+                  <button class="btn btn-primary" data-save-rename="${acc.id}">Save</button>
+                  <button class="btn" id="btn-cancel-rename">Cancel</button>
+                </div>`
+              : `<div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <span class="row-title">${escapeHtml(acc.label)}</span>
+                    <span class="pill">${escapeHtml(acc.plan || "Free")}</span>
+                  </div>
+                  <div class="row-sub" style="font-family:ui-monospace,monospace">${escapeHtml(acc.email)}</div>
+                </div>`;
+
+            let actionsHtml = "";
+            if (isRenaming) {
+              actionsHtml = "";
+            } else if (!acc.isActive && isConfirmSwitch) {
+              actionsHtml = `
+                <div class="row" style="justify-content:space-between;gap:6px">
+                  <span class="row-sub">Switch Antigravity to <b>${escapeHtml(acc.label)}</b>?</span>
+                  <div style="display:flex;gap:6px">
+                    <button class="btn" id="btn-cancel-switch">Cancel</button>
+                    <button class="btn btn-primary" data-confirm-switch="${acc.id}" ${s.isSwitchingAccount ? "disabled" : ""}>Confirm</button>
+                  </div>
+                </div>`;
+            } else if (!acc.isActive && isConfirmDelete) {
+              actionsHtml = `
+                <div class="row" style="justify-content:space-between;gap:6px">
+                  <span class="row-sub" style="color:var(--warn)">Remove <b>${escapeHtml(acc.label)}</b> from vault?</span>
+                  <div style="display:flex;gap:6px">
+                    <button class="btn" id="btn-cancel-delete">Cancel</button>
+                    <button class="btn" style="border-color:rgba(255,82,82,0.5);color:#ff6b6b" data-confirm-delete="${acc.id}">Remove</button>
+                  </div>
+                </div>`;
+            } else if (!acc.isActive) {
+              actionsHtml = `
+                <div class="row" style="justify-content:flex-end;gap:6px">
+                  <button class="btn" data-rename-acct="${acc.id}">Rename</button>
+                  <button class="btn" data-delete-acct="${acc.id}">Remove</button>
+                  <button class="btn btn-primary" data-switch-acct="${acc.id}" ${s.isSwitchingAccount ? "disabled" : ""}>${s.isSwitchingAccount ? "Switching..." : "Switch"}</button>
+                </div>`;
+            } else {
+              actionsHtml = `
+                <div class="row" style="justify-content:flex-end">
+                  <button class="btn" data-rename-acct="${acc.id}">Rename</button>
+                </div>`;
+            }
+
+            return `
+              <div class="card" style="gap:8px;${acc.isActive ? "border-color:rgba(61,219,148,0.55)" : ""}">
+                <div class="row">
+                  ${headerLeftHtml}
+                  <span class="pill ${stClass}">${stLabel}</span>
+                </div>
+                <div class="grid-2" style="font-size:10.5px">
+                  <div>5h: <b>${acc.effectiveFiveHourPercent ?? 100}%</b> · <span class="row-sub">${escapeHtml(acc.fiveHourCountdownText || "Ready")}</span></div>
+                  <div>Weekly: <b>${acc.effectiveWeeklyPercent ?? 100}%</b> · <span class="row-sub">${escapeHtml(acc.weeklyCountdownText || "Ready")}</span></div>
+                </div>
+                ${actionsHtml}
+              </div>
+            `;
+          }).join("");
+
+      return `
+        <div>
+          <div class="section-title">Antigravity Account Switcher (Opt-In)</div>
+          <div class="section-sub">Switch between multiple Google Antigravity accounts without losing chat history or workspaces. Sessions are stored encrypted via OS keyring / safeStorage.</div>
+          <div class="card">
+            <div class="row">
+              <div>
+                <div class="row-title">Enable Antigravity Account Switcher</div>
+                <div class="row-sub">Only accesses your Antigravity OS credential when enabled.</div>
+              </div>
+              <input id="chk-acct-enabled" type="checkbox" ${enabled ? "checked" : ""} />
+            </div>
+          </div>
+        </div>
+        ${enabled ? `
+          ${awaitingHtml}
+          ${noticeHtml}
+          <div>
+            <div class="section-title">Saved Accounts</div>
+            <div class="section-sub">Active account is queried live; inactive accounts project expired reset timers automatically.</div>
+            <div class="card">
+              <div class="row" style="justify-content:flex-start;gap:8px">
+                <button class="btn" id="btn-snapshot-acct" ${s.isSwitchingAccount ? "disabled" : ""}>Snapshot Current</button>
+                <button class="btn btn-primary" id="btn-add-acct" ${s.isSwitchingAccount || s.isAwaitingNewAccountLogin ? "disabled" : ""}>+ Add Account</button>
+              </div>
+              ${cardsHtml}
+            </div>
+          </div>
+          <div>
+            <div class="section-title">Smart Switch &amp; Automation</div>
+            <div class="section-sub">Suggest or automatically switch when active 5h quota drops low and a ready backup has &gt;15% 5h and &gt;10% weekly.</div>
+            <div class="card">
+              <div class="seg-group" style="grid-template-columns: repeat(3, 1fr);">
+                <button class="seg-btn ${mode === "off" ? "active" : ""}" data-acct-mode="off">Off</button>
+                <button class="seg-btn ${mode === "suggest" ? "active" : ""}" data-acct-mode="suggest">Suggest (1-Click)</button>
+                <button class="seg-btn ${mode === "auto" ? "active" : ""}" data-acct-mode="auto">Auto-Switch</button>
+              </div>
+              ${mode !== "off" ? `
+                <div class="divider"></div>
+                <div class="row">
+                  <span class="row-title">5h Trigger Threshold</span>
+                  <div class="seg-group" style="grid-template-columns: repeat(3, 1fr); width: 180px;">
+                    ${[5, 10, 15].map((pct) => `<button class="seg-btn ${threshold === pct ? "active" : ""}" data-acct-thresh="${pct}">${pct}%</button>`).join("")}
+                  </div>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        ` : ""}
+      `;
+    }
+
     function render() {
       if (!snapshot) return;
       applyTheme(snapshot.resolvedTheme);
@@ -609,6 +780,7 @@
       const container = document.getElementById("content");
       if (activeTab === "general") container.innerHTML = renderGeneral();
       else if (activeTab === "providers") container.innerHTML = renderProviders();
+      else if (activeTab === "accounts") container.innerHTML = renderAccounts();
       else if (activeTab === "appearance") container.innerHTML = renderAppearance();
       else container.innerHTML = renderAlerts();
       bindEvents();
@@ -718,6 +890,97 @@
       });
       document.getElementById("sel-hk-cmp")?.addEventListener("change", (e) => {
         window.orbitSettings.updateSetting("hotkeyToggleCompact", e.target.value, true);
+      });
+
+      // Accounts
+      document.getElementById("chk-acct-enabled")?.addEventListener("change", (e) => {
+        window.orbitSettings.updateSetting("accountSwitcherEnabled", e.target.checked, true);
+      });
+      document.getElementById("btn-snapshot-acct")?.addEventListener("click", () => {
+        window.orbitSettings.snapshotAccount();
+      });
+      document.getElementById("btn-add-acct")?.addEventListener("click", () => {
+        window.orbitSettings.beginAddAccount();
+      });
+      document.getElementById("btn-cancel-add-acct")?.addEventListener("click", () => {
+        window.orbitSettings.cancelAddAccount();
+      });
+      document.getElementById("btn-clear-acct-banner")?.addEventListener("click", () => {
+        window.orbitSettings.clearAccountBanner();
+      });
+      document.querySelectorAll("[data-switch-acct]").forEach((el) => {
+        el.addEventListener("click", () => {
+          confirmingSwitchAccountId = el.getAttribute("data-switch-acct");
+          confirmingDeleteAccountId = null;
+          renamingAccountId = null;
+          render();
+        });
+      });
+      document.getElementById("btn-cancel-switch")?.addEventListener("click", () => {
+        confirmingSwitchAccountId = null;
+        render();
+      });
+      document.querySelectorAll("[data-confirm-switch]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const id = el.getAttribute("data-confirm-switch");
+          confirmingSwitchAccountId = null;
+          window.orbitSettings.switchAccount(id);
+        });
+      });
+      document.querySelectorAll("[data-delete-acct]").forEach((el) => {
+        el.addEventListener("click", () => {
+          confirmingDeleteAccountId = el.getAttribute("data-delete-acct");
+          confirmingSwitchAccountId = null;
+          renamingAccountId = null;
+          render();
+        });
+      });
+      document.getElementById("btn-cancel-delete")?.addEventListener("click", () => {
+        confirmingDeleteAccountId = null;
+        render();
+      });
+      document.querySelectorAll("[data-confirm-delete]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const id = el.getAttribute("data-confirm-delete");
+          confirmingDeleteAccountId = null;
+          window.orbitSettings.deleteAccount(id);
+        });
+      });
+      document.querySelectorAll("[data-rename-acct]").forEach((el) => {
+        el.addEventListener("click", () => {
+          renamingAccountId = el.getAttribute("data-rename-acct");
+          confirmingSwitchAccountId = null;
+          confirmingDeleteAccountId = null;
+          render();
+          document.getElementById(`rename-in-${renamingAccountId}`)?.focus();
+        });
+      });
+      document.getElementById("btn-cancel-rename")?.addEventListener("click", () => {
+        renamingAccountId = null;
+        render();
+      });
+      document.querySelectorAll("[data-save-rename]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const id = el.getAttribute("data-save-rename");
+          const input = document.getElementById(`rename-in-${id}`);
+          const next = input?.value?.trim();
+          renamingAccountId = null;
+          if (next) {
+            window.orbitSettings.renameAccount(id, next);
+          } else {
+            render();
+          }
+        });
+      });
+      document.querySelectorAll("[data-acct-mode]").forEach((el) => {
+        el.addEventListener("click", () => {
+          window.orbitSettings.updateSetting("accountSwitchMode", el.getAttribute("data-acct-mode"), true);
+        });
+      });
+      document.querySelectorAll("[data-acct-thresh]").forEach((el) => {
+        el.addEventListener("click", () => {
+          window.orbitSettings.updateSetting("accountSwitchThresholdPercent", Number(el.getAttribute("data-acct-thresh")), true);
+        });
       });
     }
 

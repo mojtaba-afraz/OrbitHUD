@@ -36,7 +36,7 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
             isNewWindow = false
         } else {
             let created = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 560, height: 500),
+                contentRect: NSRect(x: 0, y: 0, width: 620, height: 520),
                 styleMask: [.titled, .closable, .miniaturizable],
                 backing: .buffered,
                 defer: false
@@ -55,7 +55,7 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
             let rootView = SettingsView(viewModel: viewModel, windowState: windowState)
             let controller = NSHostingController(rootView: rootView)
             targetWindow.contentViewController = controller
-            targetWindow.setContentSize(NSSize(width: 560, height: 500))
+            targetWindow.setContentSize(NSSize(width: 620, height: 520))
             if isNewWindow {
                 targetWindow.center()
             }

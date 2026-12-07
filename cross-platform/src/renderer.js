@@ -10,11 +10,16 @@ const menuBtn = document.getElementById("menu-btn");
 const quitBtn = document.getElementById("quit-btn");
 const providerTabsEl = document.getElementById("provider-tabs");
 const updateBanner = document.getElementById("update-banner");
+const smartSwitchBanner = document.getElementById("smart-switch-banner");
+const accountBadgeBtn = document.getElementById("account-badge-btn");
 const bentoContainer = document.getElementById("bento-container");
 const analyticsDrawerEl = document.getElementById("analytics-drawer");
 const widgetCard = document.getElementById("widget-card");
 let latestUpdateState = null;
 let currentResolvedTheme = "obsidian";
+let isAccountPoolExpanded = true;
+let latestAccountSwitcher = null;
+let latestRenderState = null;
 let latestProviderMeta = {
   antigravity: { id: "antigravity", name: "Antigravity", shortName: "AGY", accentColor: "#3DDB94" },
   "claude-code": { id: "claude-code", name: "Claude Code", shortName: "CC", accentColor: "#E8926B" },
@@ -192,6 +197,175 @@ function renderProviderTabs(enabledProviders, activeFilter, providerStatuses, is
       const target = btn.getAttribute("data-provider-filter");
       if (target && window.antigravityWidget.setProviderFilter) {
         window.antigravityWidget.setProviderFilter(target);
+      }
+    });
+  });
+}
+
+function renderAggregateAccountsCard(aggregate, isExpanded, isSwitching) {
+  if (!aggregate) return "";
+  const fhColor = semanticColor(aggregate.fiveHourAverageFraction);
+  const wkColor = semanticColor(aggregate.weeklyAverageFraction);
+  const usableColor = aggregate.usableAccountsCount > 0 ? "var(--runway-safe)" : "var(--text-muted)";
+
+  const chipsHtml = [
+    `<span class="aggregate-chip"><span class="aggregate-dot" style="background:${usableColor}"></span>${aggregate.usableAccountsCount}/${aggregate.totalAccounts} usable</span>`,
+    aggregate.cooldownCount > 0
+      ? `<span class="aggregate-chip"><span class="aggregate-dot" style="background:var(--runway-warn)"></span>${aggregate.cooldownCount} cooldown</span>`
+      : "",
+    aggregate.needsReloginCount > 0
+      ? `<span class="aggregate-chip"><span class="aggregate-dot" style="background:var(--runway-crit)"></span>${aggregate.needsReloginCount} re-login</span>`
+      : "",
+    aggregate.fiveHourAveragePercent < 100 && aggregate.formattedNextFiveHourReset
+      ? `<span class="aggregate-reset">↻ ${escapeHtml(aggregate.formattedNextFiveHourReset)}</span>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  const individualCardsHtml = isExpanded
+    ? (aggregate.accounts || [])
+        .map((item) => {
+          const isRelogin = item.status === "needs_relogin";
+          const statusClass =
+            item.status === "active"
+              ? "active"
+              : item.status === "ready"
+              ? "ready"
+              : item.status === "cooldown"
+              ? "cooldown"
+              : "relogin";
+          const statusTitle =
+            item.status === "active"
+              ? "Active"
+              : item.status === "ready"
+              ? "Ready"
+              : item.status === "cooldown"
+              ? "Cooldown"
+              : "Re-login";
+          const dotColor =
+            item.status === "active"
+              ? "var(--runway-safe)"
+              : item.status === "ready"
+              ? "#38bdf8"
+              : item.status === "cooldown"
+              ? "var(--runway-warn)"
+              : "var(--runway-crit)";
+          const showSwitch = !item.isActive && item.status === "ready";
+          const gaugeHtml = isRelogin
+            ? `<div class="acct-relogin-gauge">${renderCircularGauge(0, 34, 3.4, false)}<span>!</span></div>`
+            : renderCircularGauge(item.fiveHourFraction, 34, 3.4, true);
+
+          const rightTopHtml = showSwitch
+            ? `<button class="aggregate-acct-switch" data-pool-switch="${escapeHtml(item.id)}" ${isSwitching ? "disabled" : ""}>Switch</button>`
+            : !isRelogin
+            ? `<span class="acct-usage-fh" style="color:${semanticColor(item.fiveHourFraction)}">${
+                item.fiveHourShortReset
+                  ? `5h: ${item.fiveHourPercent}% · ${escapeHtml(item.fiveHourShortReset)}`
+                  : `5h ${item.fiveHourPercent}%`
+              }</span>`
+            : "";
+
+          const bottomHtml = isRelogin
+            ? `<div class="acct-usage-relogin-msg">Session expired — sign in to restore</div>`
+            : `
+              <div class="acct-usage-weekly-row">
+                <span class="weekly-label">Weekly</span>
+                <span class="weekly-val">${
+                  showSwitch && item.fiveHourShortReset
+                    ? `5h ↻ ${escapeHtml(item.fiveHourShortReset)} · Wk ${item.weeklyPercent}%`
+                    : `${item.weeklyPercent}% left`
+                }</span>
+              </div>
+              <div class="glass-bar-track">
+                <div class="glass-bar-fill" style="width:${Math.max(item.weeklyPercent, 4)}%;background:${semanticColor(item.weeklyFraction)}"></div>
+              </div>
+            `;
+
+          return `
+            <div class="bento-card account-usage-card">
+              ${gaugeHtml}
+              <div class="acct-usage-details">
+                <div class="acct-usage-top">
+                  <div class="acct-usage-title-wrap">
+                    <span class="aggregate-dot" style="background:${dotColor}"></span>
+                    <span class="acct-usage-title ${item.isActive ? "active" : ""}" title="${escapeHtml(item.email)}">${escapeHtml(item.label)}</span>
+                    <span class="acct-status-pill ${statusClass}">${statusTitle}</span>
+                  </div>
+                  ${rightTopHtml}
+                </div>
+                ${bottomHtml}
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : "";
+
+  return `
+    <div class="aggregate-accounts-section">
+      <div class="bento-card aggregate-card">
+        <button id="aggregate-accounts-toggle" class="aggregate-toggle" type="button" aria-expanded="${isExpanded ? "true" : "false"}">
+          <div class="bento-hero">
+            ${renderCircularGauge(aggregate.fiveHourAverageFraction, 46, 4.5, true)}
+            <div class="hero-details">
+              <div class="hero-top-row">
+                <div class="hero-title-wrap">
+                  <span class="aggregate-icon-badge" title="All Saved Accounts">
+                    <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+                      <path d="M9 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm8 1a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm-8 2c-3.33 0-6 1.67-6 3.75V20h12v-2.25C15 15.67 12.33 14 9 14Zm8 .5c-.53 0-1.03.06-1.5.17 1.24.9 2 2.13 2 3.58V20H22v-1.75c0-1.93-2.24-3.75-5-3.75Z"/>
+                    </svg>
+                  </span>
+                  <span class="hero-title">All Accounts</span>
+                  <span class="aggregate-count-pill">${aggregate.totalAccounts}</span>
+                </div>
+                <span class="hero-meta" style="color:${fhColor};font-weight:600">5h: ${escapeHtml(aggregate.formattedFiveHourPool)}</span>
+              </div>
+              <div>
+                <div class="weekly-row">
+                  <span class="weekly-label">Weekly pool</span>
+                  <span class="weekly-val">${aggregate.weeklyAveragePercent}% · ${escapeHtml(aggregate.formattedWeeklyPool)}</span>
+                </div>
+                <div class="glass-bar-track">
+                  <div class="glass-bar-fill" style="width:${Math.max(aggregate.weeklyAveragePercent, 4)}%;background:${wkColor}"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="aggregate-status-row">
+            <div class="aggregate-chips">${chipsHtml}</div>
+            <span class="aggregate-chevron">${isExpanded ? "▴" : "▾"}</span>
+          </div>
+        </button>
+      </div>
+      ${individualCardsHtml}
+    </div>
+  `;
+}
+
+function bindAggregateCardEvents() {
+  const toggleBtn = document.getElementById("aggregate-accounts-toggle");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      isAccountPoolExpanded = !isAccountPoolExpanded;
+      if (latestRenderState) {
+        renderWidget(
+          latestRenderState.quotaData,
+          latestRenderState.compact,
+          latestRenderState.hiddenGroupIds || [],
+          latestRenderState.enabledProviders || ["antigravity"],
+          latestRenderState.activeProviderFilter || "all"
+        );
+      }
+    });
+  }
+  bentoContainer.querySelectorAll("[data-pool-switch]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const targetId = btn.getAttribute("data-pool-switch");
+      if (targetId && window.antigravityWidget.switchAccount) {
+        window.antigravityWidget.switchAccount(targetId);
       }
     });
   });
@@ -481,6 +655,20 @@ function renderWidget(
       return st.status === "auth_required" || st.status === "rate_limited" || activeProviderFilter === st.id;
     });
 
+  const showAggregate =
+    !isCompact &&
+    Boolean(latestAccountSwitcher?.enabled) &&
+    Boolean(latestAccountSwitcher?.aggregateUsage) &&
+    enabledSet.has("antigravity") &&
+    (activeProviderFilter === "all" || activeProviderFilter === "antigravity");
+  const aggregateCardHtml = showAggregate
+    ? renderAggregateAccountsCard(
+        latestAccountSwitcher.aggregateUsage,
+        isAccountPoolExpanded,
+        Boolean(latestAccountSwitcher.isSwitching)
+      )
+    : "";
+
   if (allEnabledGroups.length === 0 && statusCards.length === 0) {
     if (isCompact) {
       bentoContainer.innerHTML = `
@@ -496,10 +684,12 @@ function renderWidget(
       return;
     }
     bentoContainer.innerHTML = `
+      ${aggregateCardHtml}
       <div class="bento-card empty-card">
         <span>Waiting for live quota...</span>
       </div>
     `;
+    bindAggregateCardEvents();
     syncBentoHeightIfNeeded(isCompact);
     return;
   }
@@ -520,11 +710,13 @@ function renderWidget(
       return;
     }
     bentoContainer.innerHTML = `
+      ${aggregateCardHtml}
       <div class="bento-card empty-card">
         <span>All models are hidden</span>
         <button id="show-all-btn" class="glass-pill-btn">Show All</button>
       </div>
     `;
+    bindAggregateCardEvents();
     const showAllBtn = document.getElementById("show-all-btn");
     if (showAllBtn) {
       showAllBtn.addEventListener("click", (e) => {
@@ -600,7 +792,8 @@ function renderWidget(
     .join("");
   const statusCardsHtml = statusCards.map(renderProviderStatusCard).join("");
 
-  bentoContainer.innerHTML = `${groupCardsHtml}${statusCardsHtml}`;
+  bentoContainer.innerHTML = `${aggregateCardHtml}${groupCardsHtml}${statusCardsHtml}`;
+  bindAggregateCardEvents();
   bentoContainer.querySelectorAll("[data-open-providers]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -747,6 +940,8 @@ function renderAnalyticsDrawer(analytics, isOpen, isCompact, visibleGroupIds) {
 }
 
 window.antigravityWidget.onStateUpdate((state) => {
+  latestRenderState = state;
+  latestAccountSwitcher = state.accountSwitcher || null;
   currentResolvedTheme = state.resolvedTheme || "obsidian";
   widgetCard.setAttribute("data-theme", currentResolvedTheme);
   const isFloating = state.mode === "floating";
@@ -757,6 +952,7 @@ window.antigravityWidget.onStateUpdate((state) => {
   if (state.providerMeta) {
     latestProviderMeta = state.providerMeta;
   }
+  renderAccountHeaderAndBanner(latestAccountSwitcher, Boolean(state.compact));
   renderUpdateBanner(latestUpdateState);
   renderWidget(
     state.quotaData,
@@ -830,3 +1026,66 @@ window.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   window.antigravityWidget.showMenu();
 });
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderAccountHeaderAndBanner(acctState, isCompact) {
+  if (accountBadgeBtn) {
+    if (
+      !isCompact &&
+      acctState &&
+      acctState.enabled &&
+      acctState.accountCount > 1 &&
+      acctState.activeAccount
+    ) {
+      accountBadgeBtn.textContent = acctState.activeAccount.label || acctState.activeAccount.email;
+      accountBadgeBtn.title = `Active Antigravity account: ${acctState.activeAccount.email} · Click to manage`;
+      accountBadgeBtn.classList.remove("hidden");
+    } else {
+      accountBadgeBtn.classList.add("hidden");
+    }
+  }
+
+  if (smartSwitchBanner) {
+    if (!isCompact && acctState && acctState.enabled && acctState.suggestedTarget) {
+      const t = acctState.suggestedTarget;
+      const pct = t.effectiveFiveHourPercent ?? 100;
+      smartSwitchBanner.classList.remove("hidden");
+      smartSwitchBanner.innerHTML = `
+        <div class="smart-switch-info">
+          <span class="smart-switch-title">5h quota low</span>
+          <span class="smart-switch-sub">Switch to ${escapeHtml(t.label)} (${pct}% 5h)</span>
+        </div>
+        <div class="smart-switch-actions">
+          <button id="btn-smart-switch-go" class="smart-switch-btn" ${acctState.isSwitching ? "disabled" : ""}>${acctState.isSwitching ? "Switching..." : "Switch"}</button>
+          <button id="btn-smart-switch-dismiss" class="smart-switch-dismiss" title="Dismiss">✕</button>
+        </div>
+      `;
+      document.getElementById("btn-smart-switch-go")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.antigravityWidget.switchAccount(t.id);
+      });
+      document.getElementById("btn-smart-switch-dismiss")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.antigravityWidget.dismissSwitchSuggestion();
+      });
+    } else {
+      smartSwitchBanner.classList.add("hidden");
+      smartSwitchBanner.innerHTML = "";
+    }
+  }
+}
+
+if (accountBadgeBtn) {
+  accountBadgeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    window.antigravityWidget.openSettings?.("accounts");
+  });
+}

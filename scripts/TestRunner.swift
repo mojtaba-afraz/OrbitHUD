@@ -70,6 +70,72 @@ struct TestRunner {
         assertEqual(conns, [LanguageServerConnection(port: 56726, csrfToken: "657de39e-210c-422a-92ea-b2edec0681f1")])
         print("  ✓ Process & CSRF token discovery tests passed")
 
+        // 3. Test AggregatedAccountsUsage computation & formatting
+        assertEqual(AggregatedAccountsUsage.compute(from: [], now: refNow), nil)
+        let expiredReset = refNow.addingTimeInterval(-120)
+        let soonerReset = refNow.addingTimeInterval(2 * 3600 + 15 * 60)
+        let laterReset = refNow.addingTimeInterval(4 * 3600)
+        let weeklyReset = refNow.addingTimeInterval(3 * 86400 + 5 * 3600)
+        let aggProfiles = [
+            AntigravityAccountProfile(
+                id: "cooldown",
+                label: "Backup",
+                email: "backup@example.com",
+                isActive: false,
+                fiveHourFraction: 0.05,
+                fiveHourResetTime: soonerReset,
+                weeklyFraction: 0.50,
+                weeklyResetTime: weeklyReset
+            ),
+            AntigravityAccountProfile(
+                id: "relogin",
+                label: "Expired",
+                email: "expired@example.com",
+                isActive: false,
+                fiveHourFraction: 0.90,
+                fiveHourResetTime: laterReset,
+                weeklyFraction: 0.90,
+                weeklyResetTime: weeklyReset,
+                needsRelogin: true
+            ),
+            AntigravityAccountProfile(
+                id: "refilled",
+                label: "Personal",
+                email: "personal@example.com",
+                isActive: false,
+                fiveHourFraction: 0.0,
+                fiveHourResetTime: expiredReset,
+                weeklyFraction: 0.60,
+                weeklyResetTime: weeklyReset
+            ),
+            AntigravityAccountProfile(
+                id: "active",
+                label: "Work",
+                email: "work@example.com",
+                isActive: true,
+                fiveHourFraction: 0.40,
+                fiveHourResetTime: laterReset,
+                weeklyFraction: 0.80,
+                weeklyResetTime: weeklyReset
+            )
+        ]
+        guard let agg = AggregatedAccountsUsage.compute(from: aggProfiles, now: refNow) else {
+            fputs("❌ Expected non-nil AggregatedAccountsUsage\n", stderr)
+            exit(1)
+        }
+        assertEqual(agg.totalAccounts, 4)
+        assertEqual(agg.usableAccountsCount, 3)
+        assertEqual(agg.fiveHourAveragePercent, 36)
+        assertEqual(agg.weeklyAveragePercent, 48)
+        assertEqual(agg.formattedFiveHourPool, "1.5/4")
+        assertEqual(agg.formattedWeeklyPool, "1.9/4")
+        assertEqual(agg.formattedNextFiveHourReset(relativeTo: refNow), "2h 15m")
+        assertEqual(agg.formattedNextWeeklyReset(relativeTo: refNow), "3d 5h")
+        assertEqual(agg.accounts.map(\.id), ["active", "refilled", "cooldown", "relogin"])
+        assertEqual(AggregatedAccountsUsage.formatAccountUnits(2.0), "2")
+        assertEqual(AggregatedAccountsUsage.formatAccountUnits(2.25), "2.3")
+        print("  ✓ AggregatedAccountsUsage multi-account pool tests passed")
+
         print("✅ All unit tests passed!")
     }
 }

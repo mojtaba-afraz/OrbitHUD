@@ -901,9 +901,10 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertEqual(multiMap[".gemini/antigravity/daemon"], false)
 
         // SettingsTab ordering & metadata
-        XCTAssertEqual(SettingsTab.allCases, [.general, .providers, .appearance, .alerts])
+        XCTAssertEqual(SettingsTab.allCases, [.general, .providers, .accounts, .appearance, .alerts])
         XCTAssertEqual(SettingsTab.general.title, "General")
         XCTAssertEqual(SettingsTab.providers.title, "Providers")
+        XCTAssertEqual(SettingsTab.accounts.title, "Accounts")
         XCTAssertEqual(SettingsTab.appearance.title, "Appearance")
         XCTAssertEqual(SettingsTab.alerts.title, "Alerts & Shortcuts")
     }

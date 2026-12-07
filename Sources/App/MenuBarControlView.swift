@@ -7,8 +7,17 @@ import AntigravityUsageCore
 private enum PopoverTab: String, CaseIterable, Identifiable {
     case usage = "Usage"
     case analytics = "Analytics"
+    case accounts = "Accounts"
 
     var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .usage: return "gauge.with.dots.needle.33percent"
+        case .analytics: return "chart.bar.xaxis"
+        case .accounts: return "person.2.circle"
+        }
+    }
 }
 
 /// Compact, bounded Menu Bar popover focused on live quota monitoring,
@@ -34,6 +43,10 @@ struct MenuBarControlView: View {
 
             if viewModel.isHudHiddenByHotkey {
                 hiddenHudBanner
+            }
+
+            if viewModel.suggestedSwitchTarget != nil {
+                SmartSwitchBannerView(viewModel: viewModel, palette: palette)
             }
 
             boundedContentArea
@@ -71,6 +84,23 @@ struct MenuBarControlView: View {
                 )
                 .frame(width: 6, height: 6)
 
+            if viewModel.accountSwitcherEnabled, let activeAcct = viewModel.activeAccountProfile {
+                Button {
+                    activeTab = .accounts
+                } label: {
+                    Text(activeAcct.label)
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(palette.secondaryText)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(palette.controlFill))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: 110, alignment: .leading)
+                .help("Active Antigravity account: \(activeAcct.email)")
+            }
+
             Spacer()
 
             Button {
@@ -103,7 +133,7 @@ struct MenuBarControlView: View {
                     activeTab = tab
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: tab == .usage ? "gauge.with.dots.needle.33percent" : "chart.bar.xaxis")
+                        Image(systemName: tab.iconName)
                             .font(.system(size: 10, weight: .semibold))
                         Text(tab.rawValue)
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
@@ -135,7 +165,9 @@ struct MenuBarControlView: View {
     private var estimatedUsageContentHeight: CGFloat {
         let groups = viewModel.visibleQuotaGroups
         let statusCards = viewModel.visibleStatusCards
-        var h: CGFloat = 0
+        var h: CGFloat = viewModel.estimatedAggregateCardHeight(
+            includeSpacing: !groups.isEmpty || !statusCards.isEmpty
+        )
         for (idx, group) in groups.enumerated() {
             h += group.buckets.count >= 2 ? 82 : 72
             if idx > 0 { h += 9 }
@@ -163,8 +195,10 @@ struct MenuBarControlView: View {
                     QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "menubar")
                 }
             }
-        } else {
+        } else if activeTab == .analytics {
             AnalyticsDrawerView(viewModel: viewModel, cardNamespace: "menubar")
+        } else {
+            AccountSwitcherPanelView(viewModel: viewModel, palette: palette)
         }
     }
 

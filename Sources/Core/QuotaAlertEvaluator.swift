@@ -65,6 +65,15 @@ public final class QuotaAlertEvaluator {
         states.removeAll()
     }
 
+    public func reset(groupIds: Set<String>) {
+        guard !groupIds.isEmpty else { return }
+        states = states.filter { key, _ in
+            guard let sep = key.range(of: "::") else { return true }
+            let groupId = String(key[..<sep.lowerBound])
+            return !groupIds.contains(groupId)
+        }
+    }
+
     /// Evaluates the current visible/enabled quota groups and returns any alerts that should fire.
     public func evaluate(
         groups: [QuotaGroup],

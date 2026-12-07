@@ -2,7 +2,7 @@
 pkgname=orbithud-bin
 pkgver=1.4.5
 pkgrel=1
-pkgdesc="Zero-Gravity Glassmorphic Usage & Quota HUD for Google Antigravity, Claude Code, and Codex CLI"
+pkgdesc="Local AI quota manager and smart account switcher for 7 AI coding tools"
 arch=('x86_64')
 url="https://github.com/mojtaba-afraz/OrbitHUD"
 license=('MIT')

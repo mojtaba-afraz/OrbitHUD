@@ -185,18 +185,22 @@ enum UsageWidgetLayout {
 
         let tabsExtra: CGFloat = viewModel.enabledProviders.count > 1 ? 32 : 0
         let updateBannerExtra: CGFloat = viewModel.isUpdateBannerVisible ? 46 : 0
+        let smartSwitchExtra: CGFloat = viewModel.suggestedSwitchTarget != nil ? 44 : 0
         let analyticsExtra: CGFloat = viewModel.isAnalyticsDrawerOpen
             ? (viewModel.snapshot.tokenUsage.modelBreakdowns.isEmpty ? 186 : 254)
             : 0
         let visibleGroups = viewModel.visibleQuotaGroups
         let statusCards = viewModel.visibleStatusCards
+        let aggregateExtra = viewModel.estimatedAggregateCardHeight(
+            includeSpacing: !visibleGroups.isEmpty || !statusCards.isEmpty
+        )
 
         if visibleGroups.isEmpty && statusCards.isEmpty {
-            return CGSize(width: 356, height: min(112 + tabsExtra + updateBannerExtra + analyticsExtra, 640))
+            return CGSize(width: 356, height: min(112 + tabsExtra + updateBannerExtra + smartSwitchExtra + analyticsExtra + aggregateExtra, 640))
         }
 
         // Outer vertical padding (26) + header (22) + spacing (9)
-        var height: CGFloat = 57 + tabsExtra + updateBannerExtra + analyticsExtra
+        var height: CGFloat = 57 + tabsExtra + updateBannerExtra + smartSwitchExtra + analyticsExtra + aggregateExtra
         for (idx, group) in visibleGroups.enumerated() {
             height += group.buckets.count >= 2 ? 78 : 70
             if idx > 0 { height += 9 }
@@ -473,8 +477,18 @@ struct QuotaBentoContentListView: View {
         let allGroups = viewModel.snapshot.quotaGroups
         let visibleGroups = viewModel.visibleQuotaGroups
         let statusCards = viewModel.visibleStatusCards
+        let aggregate = viewModel.aggregatedAccountsUsage(relativeTo: now)
 
         VStack(alignment: .leading, spacing: 9) {
+            if let aggregate {
+                AggregatedAccountsBentoCardView(
+                    aggregate: aggregate,
+                    now: now,
+                    viewModel: viewModel,
+                    palette: palette
+                )
+            }
+
             if allGroups.isEmpty && statusCards.isEmpty {
                 emptyStateBento
             } else if visibleGroups.isEmpty && statusCards.isEmpty && !allGroups.isEmpty {
@@ -810,6 +824,9 @@ struct UsageWidgetView: View {
                     if viewModel.isUpdateBannerVisible {
                         UpdateBannerView(viewModel: viewModel)
                     }
+                    if viewModel.suggestedSwitchTarget != nil {
+                        SmartSwitchBannerView(viewModel: viewModel, palette: palette)
+                    }
                     if viewModel.enabledProviders.count > 1 {
                         ProviderFilterBarView(viewModel: viewModel)
                     }
@@ -861,6 +878,26 @@ struct UsageWidgetView: View {
                         Capsule()
                             .fill(palette.controlFill)
                     )
+
+                if viewModel.shouldShowAccountHeaderBadge, let acct = viewModel.activeAccountProfile {
+                    Button {
+                        viewModel.openSettings(tab: .accounts)
+                    } label: {
+                        Text(acct.label)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(palette.secondaryText)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule()
+                                    .fill(palette.controlFill)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: 96, alignment: .leading)
+                    .help("Active Antigravity account: \(acct.email) · Click to manage accounts")
+                }
             }
 
             Spacer()

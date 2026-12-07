@@ -89,6 +89,24 @@ class QuotaBurnRateTracker {
     }
   }
 
+  clearSamplesForGroupIds(groupIds = [], persist = true) {
+    const set = new Set(Array.isArray(groupIds) ? groupIds : Array.from(groupIds || []));
+    if (set.size === 0) return false;
+    let mutated = false;
+    for (const key of Object.keys(this.samplesByBucket)) {
+      const sep = key.indexOf("::");
+      const gid = sep >= 0 ? key.slice(0, sep) : key;
+      if (set.has(gid)) {
+        delete this.samplesByBucket[key];
+        mutated = true;
+      }
+    }
+    if (mutated && persist) {
+      this.save();
+    }
+    return mutated;
+  }
+
   record(groups = [], nowMs = Date.now()) {
     const cutoff = nowMs - MAX_AGE_MS;
     let mutated = false;

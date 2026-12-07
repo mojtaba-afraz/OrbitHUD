@@ -18,5 +18,12 @@ contextBridge.exposeInMainWorld("orbitSettings", {
   showAllGroups: () => ipcRenderer.invoke("widget:show-all-groups"),
   checkUpdate: () => ipcRenderer.invoke("widget:check-update"),
   installUpdate: () => ipcRenderer.send("widget:start-update"),
+  snapshotAccount: (label) => ipcRenderer.invoke("accounts:snapshot", label),
+  switchAccount: (id) => ipcRenderer.invoke("accounts:switch", id),
+  beginAddAccount: () => ipcRenderer.invoke("accounts:add"),
+  cancelAddAccount: () => ipcRenderer.invoke("accounts:cancel-add"),
+  renameAccount: (id, label) => ipcRenderer.invoke("accounts:rename", { id, label }),
+  deleteAccount: (id) => ipcRenderer.invoke("accounts:delete", id),
+  clearAccountBanner: () => ipcRenderer.invoke("accounts:clear-banner"),
   close: () => ipcRenderer.send("settings:close"),
 });

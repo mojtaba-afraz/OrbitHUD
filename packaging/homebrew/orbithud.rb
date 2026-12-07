@@ -4,7 +4,7 @@ cask "orbithud" do
 
   url "https://github.com/mojtaba-afraz/OrbitHUD/releases/download/v#{version}/OrbitHUD-macOS.dmg"
   name "OrbitHUD"
-  desc "Zero-Gravity Glassmorphic Usage & Quota HUD for Google Antigravity, Claude Code, and Codex CLI"
+  desc "Local AI quota manager & smart account switcher for 7 AI coding tools"
   homepage "https://github.com/mojtaba-afraz/OrbitHUD"
 
   livecheck do

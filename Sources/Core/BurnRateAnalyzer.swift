@@ -132,6 +132,25 @@ public final class QuotaBurnRateTracker {
     }
 
     @discardableResult
+    public func clearSamples(forGroupIds groupIds: Set<String>, persist: Bool = true) -> Bool {
+        guard !groupIds.isEmpty else { return false }
+        var didMutate = false
+        for key in Array(samplesByBucket.keys) {
+            if let sep = key.range(of: "::") {
+                let groupId = String(key[..<sep.lowerBound])
+                if groupIds.contains(groupId) {
+                    samplesByBucket.removeValue(forKey: key)
+                    didMutate = true
+                }
+            }
+        }
+        if didMutate && persist {
+            save()
+        }
+        return didMutate
+    }
+
+    @discardableResult
     public func record(groups: [QuotaGroup], now: Date = Date(), persist: Bool = true) -> Bool {
         let cutoff = now.addingTimeInterval(-maxAgeSeconds)
         var didMutate = false

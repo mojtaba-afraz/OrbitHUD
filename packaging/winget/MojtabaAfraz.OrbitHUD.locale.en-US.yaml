@@ -10,15 +10,20 @@ PackageName: OrbitHUD
 PackageUrl: https://github.com/mojtaba-afraz/OrbitHUD
 License: MIT
 LicenseUrl: https://github.com/mojtaba-afraz/OrbitHUD/blob/main/LICENSE
-ShortDescription: Zero-Gravity Glassmorphic Usage & Quota HUD for Google Antigravity, Claude Code, and Codex CLI.
-Description: OrbitHUD is a lightweight, real-time glassmorphic desktop and floating HUD widget that monitors live usage quotas for Google Antigravity, with optional multi-provider support for Claude Code and OpenAI Codex CLI.
+ShortDescription: Local AI Quota Manager & Smart Account Switcher for 7 AI coding tools.
+Description: OrbitHUD is a cross-platform AI quota manager and smart account switcher — tracking live quotas across 7 AI coding tools (Antigravity, Claude Code, Codex CLI, Cursor, GitHub Copilot, OpenRouter, Gemini), pooling multi-account capacity, and switching accounts via encrypted OS Keychain with zero proxy and zero telemetry.
 Tags:
   - antigravity
   - claude-code
   - codex
+  - cursor
+  - github-copilot
+  - openrouter
+  - gemini
+  - account-switcher
+  - quota-manager
+  - multi-account
   - ai
-  - quota
   - hud
-  - widget
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

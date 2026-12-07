@@ -17,6 +17,10 @@ public enum AntigravityQuotaFetchResult: Equatable {
 }
 
 public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
+    private let connectionLock = NSLock()
+    private var lastWorkingScheme: String = "https"
+    private var lastWorkingConnection: LanguageServerConnection?
+
     private lazy var localSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 1.2
@@ -307,6 +311,7 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
                     switch result {
                     case .connected:
                         Self.saveCachedConnection(candidate)
+                        setLastWorkingConnection(candidate, scheme: scheme)
                         return result
                     case .authRequired:
                         sawAuthRequired = result
@@ -325,6 +330,7 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
                     switch result {
                     case .connected:
                         Self.saveCachedConnection(discovered)
+                        setLastWorkingConnection(discovered, scheme: scheme)
                         return result
                     case .authRequired:
                         sawAuthRequired = result
@@ -337,11 +343,170 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
 
         // Clear stale cached connection when no live quota was returned
         Self.clearCachedConnection()
+        clearLastWorkingConnection()
 
         if let authResult = sawAuthRequired {
             return authResult
         }
         return .disconnected(message: "Waiting for Antigravity live quota...")
+    }
+
+    private func setLastWorkingConnection(_ conn: LanguageServerConnection, scheme: String) {
+        connectionLock.lock()
+        lastWorkingConnection = conn
+        lastWorkingScheme = scheme
+        connectionLock.unlock()
+    }
+
+    private func clearLastWorkingConnection() {
+        connectionLock.lock()
+        lastWorkingConnection = nil
+        connectionLock.unlock()
+    }
+
+    private func currentConnectionCandidates() -> [(scheme: String, connection: LanguageServerConnection)] {
+        var list: [(String, LanguageServerConnection)] = []
+        connectionLock.lock()
+        if let last = lastWorkingConnection {
+            list.append((lastWorkingScheme, last))
+            list.append((lastWorkingScheme == "https" ? "http" : "https", last))
+        }
+        connectionLock.unlock()
+
+        for conn in Self.discoverConnectionsFromDaemonFiles() {
+            if !list.contains(where: { $0.1 == conn }) {
+                list.append(("https", conn))
+                list.append(("http", conn))
+            }
+        }
+        if let cached = Self.loadCachedConnection(), !list.contains(where: { $0.1 == cached }) {
+            list.append(("https", cached))
+            list.append(("http", cached))
+        }
+        return list
+    }
+
+    /// Parses `/exa.language_server_pb.LanguageServerService/GetUserStatus` JSON response.
+    public static func parseGetUserStatusJSON(_ data: Data) -> AntigravityUserStatus? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let u = (root["userStatus"] as? [String: Any])
+            ?? ((root["response"] as? [String: Any])?["userStatus"] as? [String: Any])
+            ?? root
+
+        guard let rawEmail = u["email"] as? String else {
+            return nil
+        }
+        let email = rawEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty else {
+            return nil
+        }
+
+        let name = (u["name"] as? String) ?? ""
+        let avatar = (u["profilePictureUrl"] as? String) ?? (u["profile_picture_url"] as? String) ?? ""
+
+        let planStatus = u["planStatus"] as? [String: Any]
+        let planInfo = planStatus?["planInfo"] as? [String: Any]
+        let explicitPlan = (planInfo?["planName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tier = ((planInfo?["teamsTier"] as? String) ?? "").uppercased()
+
+        let resolvedPlan: String = {
+            if !explicitPlan.isEmpty {
+                return explicitPlan
+            }
+            if tier.contains("PRO") || tier.contains("PLUS") {
+                return "Pro"
+            }
+            if tier.contains("TEAMS") {
+                return "Teams"
+            }
+            if tier.contains("ENTERPRISE") {
+                return "Enterprise"
+            }
+            return "Free"
+        }()
+
+        return AntigravityUserStatus(
+            email: email,
+            name: name,
+            plan: resolvedPlan,
+            profilePictureUrl: avatar
+        )
+    }
+
+    public func fetchUserStatus() async -> AntigravityUserStatus? {
+        for (scheme, conn) in currentConnectionCandidates() {
+            guard let url = URL(string: "\(scheme)://127.0.0.1:\(conn.port)/exa.language_server_pb.LanguageServerService/GetUserStatus") else {
+                continue
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 1.5
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(conn.csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
+            request.httpBody = Data("{}".utf8)
+
+            if let (data, response) = try? await localSession.data(for: request),
+               let httpResp = response as? HTTPURLResponse,
+               (200...299).contains(httpResp.statusCode),
+               let parsed = Self.parseGetUserStatusJSON(data) {
+                setLastWorkingConnection(conn, scheme: scheme)
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func requestRestart() async -> Bool {
+        for (scheme, conn) in currentConnectionCandidates() {
+            guard let url = URL(string: "\(scheme)://127.0.0.1:\(conn.port)/exa.language_server_pb.LanguageServerService/Restart") else {
+                continue
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 2.5
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(conn.csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
+            request.httpBody = Data("{}".utf8)
+
+            do {
+                let (_, response) = try await localSession.data(for: request)
+                if let httpResp = response as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) {
+                    return true
+                }
+            } catch {
+                // Restart often drops the local socket mid-response; treat non-connection-refused as delivered
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorNetworkConnectionLost {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    public func requestAuthLogout() async -> Bool {
+        for (scheme, conn) in currentConnectionCandidates() {
+            guard let url = URL(string: "\(scheme)://127.0.0.1:\(conn.port)/exa.language_server_pb.LanguageServerService/AuthLogout") else {
+                continue
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 3.0
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(conn.csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
+            request.httpBody = Data("{}".utf8)
+
+            if let (_, response) = try? await localSession.data(for: request),
+               let httpResp = response as? HTTPURLResponse,
+               (200...299).contains(httpResp.statusCode) {
+                return true
+            }
+        }
+        return false
     }
 
     public static func discoverConnectionsFromDaemonFiles() -> [LanguageServerConnection] {

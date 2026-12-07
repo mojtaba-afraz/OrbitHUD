@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OrbitHUD — Multi-Provider AI Usage HUD</title>
+  <title>OrbitHUD — Local AI Quota Manager &amp; Smart Account Switcher</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -19,6 +19,7 @@
         <span class="brand-name">OrbitHUD</span>
         <span id="status-dot" class="status-dot live"></span>
         <span id="mode-badge" class="mode-badge">Float</span>
+        <button id="account-badge-btn" class="account-badge hidden" title="Active Antigravity account · Click to manage"></button>
       </div>
 
       <div class="hover-actions">
@@ -46,6 +47,7 @@
     <nav id="provider-tabs" class="provider-tabs hidden" aria-label="Provider filter"></nav>
 
     <div id="update-banner" class="update-banner hidden"></div>
+    <div id="smart-switch-banner" class="smart-switch-banner hidden"></div>
 
     <main id="bento-container" class="bento-container">
       <div class="bento-card empty-card">

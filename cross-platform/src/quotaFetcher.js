@@ -864,6 +864,140 @@ async function fetchLiveQuotaSummary(forceRefresh = true) {
   return res?.status === "connected" ? res : null;
 }
 
+function parseGetUserStatusResponse(rawJson) {
+  let root = rawJson;
+  if (typeof rawJson === "string") {
+    try {
+      root = JSON.parse(rawJson);
+    } catch {
+      return null;
+    }
+  }
+  if (!root || typeof root !== "object") return null;
+  const u = root.userStatus || root.response?.userStatus || root;
+  const email = typeof u.email === "string" ? u.email.trim() : "";
+  if (!email) return null;
+
+  const name = typeof u.name === "string" ? u.name.trim() : "";
+  const profilePictureUrl =
+    typeof u.profilePictureUrl === "string"
+      ? u.profilePictureUrl.trim()
+      : typeof u.profile_picture_url === "string"
+      ? u.profile_picture_url.trim()
+      : "";
+
+  const planInfo = u.planStatus?.planInfo || {};
+  const explicitPlan =
+    typeof planInfo.planName === "string" ? planInfo.planName.trim() : "";
+  const tier = String(planInfo.teamsTier || "").toUpperCase();
+
+  let plan = explicitPlan;
+  if (!plan) {
+    if (tier.includes("PRO") || tier.includes("PLUS")) plan = "Pro";
+    else if (tier.includes("TEAMS")) plan = "Teams";
+    else if (tier.includes("ENTERPRISE")) plan = "Enterprise";
+    else plan = "Free";
+  }
+
+  return { email, name, plan, profilePictureUrl };
+}
+
+function postLanguageServerRpc(scheme, port, csrfToken, methodName, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const client = scheme === "https" ? https : http;
+    const req = client.request(
+      {
+        protocol: `${scheme}:`,
+        hostname: "127.0.0.1",
+        port,
+        path: `/exa.language_server_pb.LanguageServerService/${methodName}`,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-codeium-csrf-token": csrfToken,
+        },
+        rejectUnauthorized: false,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          resolve({ statusCode: res.statusCode || 0, body });
+        });
+      }
+    );
+    req.on("error", (err) => resolve({ error: err?.code || err?.message || "error" }));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ error: "timeout" });
+    });
+    req.write("{}");
+    req.end();
+  });
+}
+
+async function fetchUserStatus() {
+  for (const candidate of discoverFastConnections()) {
+    for (const scheme of ["https", "http"]) {
+      const res = await postLanguageServerRpc(
+        scheme,
+        candidate.port,
+        candidate.csrfToken,
+        "GetUserStatus",
+        1500
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        const parsed = parseGetUserStatusResponse(res.body);
+        if (parsed) return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+async function requestLanguageServerRestart() {
+  for (const candidate of discoverFastConnections()) {
+    for (const scheme of ["https", "http"]) {
+      const res = await postLanguageServerRpc(
+        scheme,
+        candidate.port,
+        candidate.csrfToken,
+        "Restart",
+        2500
+      );
+      if (
+        (res.statusCode >= 200 && res.statusCode < 300) ||
+        res.error === "ECONNRESET"
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function requestAuthLogout() {
+  for (const candidate of discoverFastConnections()) {
+    for (const scheme of ["https", "http"]) {
+      const res = await postLanguageServerRpc(
+        scheme,
+        candidate.port,
+        candidate.csrfToken,
+        "AuthLogout",
+        3000
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 module.exports = {
   parseDiscoveryJsonObject,
   discoverFromDaemonFiles,
@@ -876,4 +1010,9 @@ module.exports = {
   discoverConnections,
   fetchLiveQuotaStatus,
   fetchLiveQuotaSummary,
+  parseGetUserStatusResponse,
+  fetchUserStatus,
+  requestLanguageServerRestart,
+  requestAuthLogout,
+  clearCachedConnection,
 };

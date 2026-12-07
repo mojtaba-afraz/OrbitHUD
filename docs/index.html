@@ -3,23 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OrbitHUD — Never Hit a 5-Hour AI Rate Limit Mid-Flow Again</title>
-  <meta name="description" content="Native macOS (SwiftUI) and Windows/Linux glassmorphic desktop HUD tracking live Google Antigravity, Claude Code, and OpenAI Codex CLI quotas — with smart alerts, SHA256 auto-updates, and zero telemetry." />
+  <title>OrbitHUD — Track Every AI Quota. Switch Accounts Before You Hit Zero.</title>
+  <meta name="description" content="Local AI Quota Manager & Smart Account Switcher. Native macOS (SwiftUI) and Windows/Linux glassmorphic HUD tracking live usage across 7 AI coding tools, multi-account pooling, burn-rate analytics, zero proxy, and zero telemetry." />
   <link rel="canonical" href="https://mojtaba-afraz.github.io/OrbitHUD/" />
 
   <!-- Open Graph / Social Preview -->
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://mojtaba-afraz.github.io/OrbitHUD/" />
-  <meta property="og:title" content="OrbitHUD — Live AI Usage & Quota HUD for Antigravity, Claude Code & Codex" />
-  <meta property="og:description" content="Never hit a 5-hour AI rate limit mid-flow again. Native macOS SwiftUI & Win/Linux desktop HUD with smart quota alerts, SHA256 auto-updates, and zero telemetry." />
+  <meta property="og:title" content="OrbitHUD — Local AI Quota Manager & Smart Account Switcher" />
+  <meta property="og:description" content="Track every AI quota. Switch accounts before you hit zero. Live usage across 7 AI coding tools, multi-account pooling, burn-rate analytics, zero proxy, zero telemetry." />
   <meta property="og:image" content="https://mojtaba-afraz.github.io/OrbitHUD/social-preview.png" />
   <meta property="og:image:width" content="1280" />
   <meta property="og:image:height" content="640" />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="OrbitHUD — Live AI Usage & Quota HUD" />
-  <meta name="twitter:description" content="Track Google Antigravity, Claude Code & Codex CLI quotas live on your desktop. Native SwiftUI on macOS, Electron on Win/Linux, zero telemetry." />
+  <meta name="twitter:title" content="OrbitHUD — Track Every AI Quota. Switch Accounts Before You Hit Zero." />
+  <meta name="twitter:description" content="Native macOS SwiftUI & Win/Linux AI quota manager and smart account switcher across 7 AI coding tools — multi-account pooling, zero proxy, zero telemetry." />
   <meta name="twitter:image" content="https://mojtaba-afraz.github.io/OrbitHUD/social-preview.png" />
 
   <!-- Inline SVG Favicon -->
@@ -31,6 +31,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "OrbitHUD",
+    "description": "Local AI Quota Manager & Smart Account Switcher for macOS, Windows, and Linux. Tracks live quotas across 7 AI coding tools, pools multi-account capacity, and switches accounts via encrypted OS Keychain with zero proxy and zero telemetry.",
     "operatingSystem": "macOS, Windows, Linux",
     "applicationCategory": "DeveloperApplication",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -54,6 +55,7 @@
       --sky: #38BDF8;
       --amber: #FAB838;
       --claude: #E8926B;
+      --violet: #A78BFA;
       --red: #FF5252;
       --radius: 20px;
       --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
@@ -61,7 +63,6 @@
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-
     html { scroll-behavior: smooth; }
 
     body {
@@ -73,7 +74,7 @@
       background-image:
         radial-gradient(ellipse 65% 45% at 15% -5%, rgba(61, 219, 148, 0.14), transparent 60%),
         radial-gradient(ellipse 55% 40% at 88% 8%, rgba(56, 189, 248, 0.14), transparent 60%),
-        radial-gradient(ellipse 45% 35% at 50% 95%, rgba(129, 140, 248, 0.08), transparent 60%);
+        radial-gradient(ellipse 45% 35% at 50% 95%, rgba(129, 140, 248, 0.09), transparent 60%);
     }
 
     a { color: inherit; text-decoration: none; }
@@ -136,12 +137,12 @@
 
     /* Hero */
     .hero {
-      padding: 72px 0 64px;
+      padding: 64px 0 54px;
     }
     .hero-grid {
       display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
-      gap: 48px;
+      grid-template-columns: 1.12fr 0.88fr;
+      gap: 44px;
       align-items: center;
     }
     .eyebrow {
@@ -153,7 +154,7 @@
       background: rgba(61, 219, 148, 0.10);
       border: 1px solid rgba(61, 219, 148, 0.28);
       color: var(--emerald);
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       font-weight: 600;
       margin-bottom: 18px;
     }
@@ -165,7 +166,7 @@
       box-shadow: 0 0 10px var(--emerald);
     }
     h1 {
-      font-size: clamp(2.2rem, 4.4vw, 3.4rem);
+      font-size: clamp(2.15rem, 4.2vw, 3.25rem);
       line-height: 1.08;
       letter-spacing: -0.035em;
       font-weight: 800;
@@ -177,16 +178,17 @@
       -webkit-text-fill-color: transparent;
     }
     .hero-sub {
-      font-size: 1.08rem;
+      font-size: 1.05rem;
       color: var(--muted);
-      max-width: 540px;
-      margin-bottom: 28px;
+      max-width: 550px;
+      margin-bottom: 24px;
     }
+    .hero-sub strong { color: #E2E8F0; }
     .cta-row {
       display: flex;
       flex-wrap: wrap;
       gap: 12px;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
     }
     .btn-primary {
       display: inline-flex;
@@ -228,6 +230,7 @@
       gap: 14px;
       font-size: 0.82rem;
       color: var(--muted);
+      margin-bottom: 18px;
     }
     .os-meta a {
       text-decoration: underline;
@@ -235,18 +238,36 @@
       color: #CBD5E1;
     }
     .os-meta a:hover { color: var(--emerald); }
+    .trust-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .trust-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: #CBD5E1;
+    }
+    .trust-pill span { color: var(--emerald); }
 
     /* Interactive HUD Preview */
     .hud-stage {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
     }
     .hud-controls {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       padding: 4px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.05);
@@ -257,9 +278,9 @@
       background: transparent;
       color: var(--muted);
       font-family: var(--font);
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       font-weight: 600;
-      padding: 6px 12px;
+      padding: 6px 11px;
       border-radius: 999px;
       cursor: pointer;
       transition: all 0.15s ease;
@@ -269,11 +290,11 @@
       color: var(--text);
     }
     .hud-card {
-      width: 368px;
+      width: 382px;
       max-width: 100%;
       padding: 15px;
       border-radius: 24px;
-      background: linear-gradient(155deg, rgba(255,255,255,0.10), rgba(15,23,42,0.72));
+      background: linear-gradient(155deg, rgba(255,255,255,0.10), rgba(15,23,42,0.74));
       backdrop-filter: blur(28px);
       -webkit-backdrop-filter: blur(28px);
       border: 1px solid rgba(255,255,255,0.22);
@@ -305,15 +326,42 @@
     }
     .float-badge {
       font-size: 0.68rem;
-      color: rgba(255,255,255,0.62);
+      color: rgba(255,255,255,0.68);
       background: rgba(255,255,255,0.08);
       padding: 2px 7px;
       border-radius: 999px;
     }
+    .smart-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: rgba(250, 184, 56, 0.13);
+      border: 1px solid rgba(250, 184, 56, 0.42);
+      margin-bottom: 9px;
+      font-size: 0.72rem;
+    }
+    .smart-banner strong { display: block; color: #FFF; font-size: 0.74rem; }
+    .smart-banner span { color: rgba(255,255,255,0.75); }
+    .smart-switch-cta {
+      border: 0;
+      border-radius: 7px;
+      background: var(--emerald);
+      color: #041014;
+      font-family: var(--font);
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 4px 9px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .smart-switch-cta:hover { filter: brightness(1.06); }
     .provider-tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 4px;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 3px;
       padding: 3px;
       border-radius: 999px;
       background: rgba(255,255,255,0.06);
@@ -325,7 +373,7 @@
       background: transparent;
       color: rgba(255,255,255,0.68);
       font-family: var(--font);
-      font-size: 0.72rem;
+      font-size: 0.67rem;
       font-weight: 600;
       padding: 4px 0;
       border-radius: 999px;
@@ -338,16 +386,20 @@
     .bento-list {
       display: flex;
       flex-direction: column;
-      gap: 9px;
+      gap: 8px;
     }
     .bento-item {
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 11px;
-      border-radius: 16px;
+      gap: 11px;
+      padding: 10px 11px;
+      border-radius: 15px;
       background: rgba(255,255,255,0.06);
       border: 1px solid rgba(255,255,255,0.12);
+    }
+    .bento-item.acct-card {
+      padding: 9px 10px;
+      border-radius: 13px;
     }
     .ring {
       width: 44px;
@@ -358,6 +410,10 @@
       flex-shrink: 0;
       position: relative;
     }
+    .ring.sm {
+      width: 34px;
+      height: 34px;
+    }
     .ring-inner {
       width: 34px;
       height: 34px;
@@ -365,27 +421,56 @@
       background: #0F1626;
       display: grid;
       place-items: center;
-      font-size: 0.74rem;
+      font-size: 0.73rem;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
+    }
+    .ring.sm .ring-inner {
+      width: 26px;
+      height: 26px;
+      font-size: 0.62rem;
     }
     .bento-body { flex: 1; min-width: 0; }
     .bento-top {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 5px;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .bento-name-wrap {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
     }
     .bento-name {
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .count-pill {
+      font-size: 0.63rem;
+      font-weight: 700;
+      color: #CBD5E1;
+      background: rgba(255,255,255,0.10);
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .status-pill {
+      font-size: 0.61rem;
+      font-weight: 700;
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .status-pill.active { color: var(--emerald); background: rgba(61, 219, 148, 0.16); }
+    .status-pill.ready { color: var(--sky); background: rgba(56, 189, 248, 0.16); }
+    .status-pill.cooldown { color: var(--amber); background: rgba(250, 184, 56, 0.16); }
     .bento-stat {
-      font-size: 0.7rem;
+      font-size: 0.69rem;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
@@ -393,8 +478,8 @@
     .bento-sub {
       display: flex;
       justify-content: space-between;
-      font-size: 0.68rem;
-      color: rgba(255,255,255,0.58);
+      font-size: 0.67rem;
+      color: rgba(255,255,255,0.60);
       margin-bottom: 4px;
     }
     .bar-track {
@@ -407,6 +492,39 @@
       height: 100%;
       border-radius: 999px;
     }
+    .pool-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 7px;
+    }
+    .pool-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.63rem;
+      color: #CBD5E1;
+      background: rgba(255,255,255,0.08);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .pool-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+    }
+    .acct-switch-btn {
+      border: 1px solid rgba(255,255,255,0.20);
+      background: rgba(255,255,255,0.10);
+      color: #FFF;
+      font-family: var(--font);
+      font-size: 0.63rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .acct-switch-btn:hover { background: rgba(255,255,255,0.20); }
     .compact-row {
       display: flex;
       align-items: center;
@@ -434,26 +552,91 @@
     .compact-val { font-size: 0.76rem; font-weight: 700; line-height: 1.1; }
     .compact-lbl { font-size: 0.62rem; color: rgba(255,255,255,0.55); }
     .alert-toast {
-      width: 368px;
+      width: 382px;
       max-width: 100%;
       display: flex;
       align-items: center;
       gap: 10px;
       padding: 10px 13px;
       border-radius: 15px;
-      background: linear-gradient(135deg, rgba(250, 184, 56, 0.14), rgba(255, 255, 255, 0.05));
-      border: 1px solid rgba(250, 184, 56, 0.34);
+      background: linear-gradient(135deg, rgba(61, 219, 148, 0.13), rgba(255, 255, 255, 0.05));
+      border: 1px solid rgba(61, 219, 148, 0.32);
       font-size: 0.78rem;
     }
-    .alert-toast strong { display: block; font-size: 0.8rem; color: #FFF; }
-    .alert-toast span { color: #CBD5E1; font-size: 0.74rem; }
+    .alert-toast strong { display: block; font-size: 0.79rem; color: #FFF; }
+    .alert-toast span { color: #CBD5E1; font-size: 0.73rem; }
+
+    /* Comparison + Provider Ecosystem Strip */
+    .strip-section { padding: 28px 0 36px; }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      margin-bottom: 22px;
+    }
+    .compare-card {
+      padding: 22px 24px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .compare-card.highlight {
+      background: linear-gradient(145deg, rgba(61, 219, 148, 0.09), rgba(56, 189, 248, 0.07));
+      border-color: rgba(61, 219, 148, 0.32);
+    }
+    .compare-card h3 {
+      font-size: 1rem;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .compare-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .compare-card.highlight .compare-list { color: #E2E8F0; }
+    .providers-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 14px 18px;
+      border-radius: 16px;
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    .providers-label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+    .prov-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.055);
+      border: 1px solid rgba(255,255,255,0.10);
+      color: #E2E8F0;
+    }
+    .prov-dot { width: 7px; height: 7px; border-radius: 50%; }
 
     /* Sections */
-    section { padding: 64px 0; }
+    section { padding: 58px 0; }
     .sec-head {
       text-align: center;
-      max-width: 660px;
-      margin: 0 auto 42px;
+      max-width: 680px;
+      margin: 0 auto 40px;
     }
     .sec-head h2 {
       font-size: clamp(1.6rem, 3vw, 2.25rem);
@@ -492,12 +675,12 @@
       margin-bottom: 14px;
     }
     .feat-card h3 {
-      font-size: 1.05rem;
+      font-size: 1.04rem;
       margin-bottom: 8px;
       letter-spacing: -0.015em;
     }
     .feat-card p {
-      font-size: 0.9rem;
+      font-size: 0.89rem;
       color: var(--muted);
     }
 
@@ -607,8 +790,8 @@
     @media (max-width: 900px) {
       .hero-grid { grid-template-columns: 1fr; text-align: center; }
       .hero-sub { margin-left: auto; margin-right: auto; }
-      .cta-row, .os-meta { justify-content: center; }
-      .feat-grid, .privacy-grid { grid-template-columns: 1fr; }
+      .cta-row, .os-meta, .trust-strip { justify-content: center; }
+      .compare-grid, .feat-grid, .privacy-grid { grid-template-columns: 1fr; }
       .nav-links a:not(.nav-cta) { display: none; }
     }
   </style>
@@ -641,11 +824,11 @@
         <div>
           <div class="eyebrow">
             <span class="eyebrow-dot"></span>
-            Native macOS SwiftUI + Windows &amp; Linux · MIT Open Source
+            Local AI Quota Manager &amp; Smart Account Switcher
           </div>
-          <h1>Never hit a 5-hour <span class="gradient-text">AI rate limit</span> mid-flow again.</h1>
+          <h1>Track every AI quota.<br /><span class="gradient-text">Switch accounts before you hit zero.</span></h1>
           <p class="hero-sub">
-            OrbitHUD floats cleanly over your IDE or wallpaper to track live <strong>Google Antigravity</strong>, <strong>Claude Code</strong>, <strong>Codex CLI</strong>, <strong>Cursor</strong>, <strong>GitHub Copilot</strong>, <strong>OpenRouter</strong>, and <strong>Gemini</strong> quotas — with burn-rate analytics, adaptive glass themes, global hotkeys, and zero telemetry.
+            A native <strong>macOS (SwiftUI)</strong> &amp; cross-platform (<strong>Windows / Linux</strong>) glassmorphic HUD that tracks live usage across <strong>7 AI coding tools</strong>, pools <strong>multi-account capacity</strong>, predicts burn-rate runway, and <strong>switches accounts cleanly</strong> via encrypted OS Keychain — with zero proxy and zero telemetry.
           </p>
           <div class="cta-row">
             <a id="primary-download-btn" href="https://github.com/mojtaba-afraz/OrbitHUD/releases/latest/download/OrbitHUD-macOS.dmg" class="btn-primary">
@@ -661,16 +844,23 @@
             <a href="https://github.com/mojtaba-afraz/OrbitHUD/releases/latest/download/OrbitHUD-Windows-Setup.exe">Windows (.exe)</a>
             <a href="https://github.com/mojtaba-afraz/OrbitHUD/releases/latest/download/OrbitHUD-Linux-x86_64.AppImage">Linux (.AppImage)</a>
           </div>
+          <div class="trust-strip">
+            <span class="trust-pill"><span>●</span> Native SwiftUI</span>
+            <span class="trust-pill"><span>●</span> Encrypted Keychain Vault</span>
+            <span class="trust-pill"><span>●</span> Zero Proxy</span>
+            <span class="trust-pill"><span>●</span> Zero Telemetry</span>
+          </div>
         </div>
 
         <div class="hud-stage">
           <div class="hud-controls" role="group" aria-label="Preview layout switcher">
-            <button class="hud-ctrl-btn active" id="mode-bento" type="button">Bento Glass</button>
-            <button class="hud-ctrl-btn" id="mode-compact" type="button">52px Compact Pill</button>
+            <button class="hud-ctrl-btn active" id="mode-pool" type="button">Multi-Account Pool</button>
+            <button class="hud-ctrl-btn" id="mode-bento" type="button">7-Provider Bento</button>
+            <button class="hud-ctrl-btn" id="mode-compact" type="button">52px Pill</button>
           </div>
 
           <div class="hud-card" id="live-hud-card">
-            <div id="hud-bento-view">
+            <div id="hud-main-view">
               <div class="hud-header">
                 <div class="hud-title">
                   <svg width="16" height="16" viewBox="0 0 512 512" aria-hidden="true">
@@ -682,14 +872,18 @@
                   <span class="live-dot"></span>
                   <span class="float-badge">Float</span>
                 </div>
-                <span style="font-size:0.7rem;color:var(--muted);">Interactive Preview</span>
+                <span style="font-size:0.68rem;color:var(--muted);">Interactive Preview</span>
               </div>
 
-              <div class="provider-tabs" role="tablist">
+              <div id="smart-banner-slot"></div>
+
+              <div class="provider-tabs" id="provider-tabs" role="tablist" style="display:none;">
                 <button class="ptab active" data-provider="all" type="button">All</button>
                 <button class="ptab" data-provider="antigravity" type="button">AGY</button>
                 <button class="ptab" data-provider="claude" type="button">Claude</button>
                 <button class="ptab" data-provider="codex" type="button">Codex</button>
+                <button class="ptab" data-provider="cursor" type="button">Cursor</button>
+                <button class="ptab" data-provider="copilot" type="button">Copilot</button>
               </div>
 
               <div class="bento-list" id="bento-list"></div>
@@ -700,13 +894,47 @@
             </div>
           </div>
 
-          <div class="alert-toast">
-            <span style="font-size:1.1rem;">🔔</span>
+          <div class="alert-toast" id="preview-toast">
+            <span style="font-size:1.1rem;">⚡</span>
             <div>
-              <strong>Smart Alert · Low Quota (18%)</strong>
-              <span>Gemini 5h limit crossed below 20% · Resets in 1h 42m</span>
+              <strong id="toast-title">Smart Switch Ready · Try clicking Switch above</strong>
+              <span id="toast-sub">Encrypted OS Keychain swap — preserves workspaces &amp; chat history</span>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="strip-section">
+      <div class="container">
+        <div class="compare-grid">
+          <div class="compare-card">
+            <h3>👀 Passive Quota Monitors</h3>
+            <ul class="compare-list">
+              <li>• Only watch your quota drain until you hit 0% mid-flow</li>
+              <li>• Blind to standby capacity across multiple accounts</li>
+              <li>• Or rely on invasive local HTTP proxies &amp; DOM hacks</li>
+            </ul>
+          </div>
+          <div class="compare-card highlight">
+            <h3>⚡ OrbitHUD — Active Quota Manager</h3>
+            <ul class="compare-list">
+              <li>✓ Tracks live runway &amp; burn rate across <strong>7 AI coding tools</strong></li>
+              <li>✓ Shows <strong>All Accounts Pool + individual account cards</strong> side-by-side</li>
+              <li>✓ <strong>1-click &amp; Auto-Switch</strong> via OS Keychain — zero proxy, zero chat loss</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="providers-strip">
+          <span class="providers-label">7 Supported Providers:</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#3DDB94"></span>Google Antigravity</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#E8926B"></span>Claude Code</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#38BDF8"></span>Codex CLI</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#A78BFA"></span>Cursor</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#818CF8"></span>GitHub Copilot</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#F472B6"></span>OpenRouter</span>
+          <span class="prov-pill"><span class="prov-dot" style="background:#60A5FA"></span>Gemini CLI / API</span>
         </div>
       </div>
     </section>
@@ -715,24 +943,19 @@
       <div class="container">
         <div class="sec-head">
           <h2>Built for engineers who live in their editor</h2>
-          <p>Lightweight, fast, and focused — every feature solves a real friction point in AI-assisted coding.</p>
+          <p>Lightweight, fast, and focused — from passive visibility to active multi-account quota management.</p>
         </div>
 
         <div class="feat-grid">
           <article class="feat-card">
-            <div class="feat-icon">🍎</div>
-            <h3>True Native macOS SwiftUI</h3>
-            <p>Compiled universal binary (Apple Silicon + Intel) with genuine <code>NSVisualEffectView</code> behind-window blur and minimal RAM overhead.</p>
-          </article>
-          <article class="feat-card">
-            <div class="feat-icon">🔔</div>
-            <h3>Smart Quota &amp; Reset Alerts</h3>
-            <p>Opt-in native OS notifications when a quota crosses below 20% / 15% / 10% / 5% — and again when your 5h window resets back to 100%.</p>
+            <div class="feat-icon">🔀</div>
+            <h3>Multi-Account Pool &amp; Smart Switch</h3>
+            <p>View your <strong>All Accounts</strong> pooled quota alongside individual per-account cards. Switch with 1 click or enable <strong>Auto-Switch</strong> failover via encrypted Keychain (live for Antigravity; Claude Code &amp; Codex planned).</p>
           </article>
           <article class="feat-card">
             <div class="feat-icon">🧩</div>
             <h3>7-Provider Ecosystem (Opt-In)</h3>
-            <p>Tracks Google Antigravity locally plus opt-in Claude Code, Codex CLI, Cursor, GitHub Copilot, OpenRouter &amp; Gemini CLI/API with instant account-switch detection.</p>
+            <p>Connects locally to Google Antigravity out of the box, plus opt-in Claude Code, Codex CLI, Cursor, GitHub Copilot, OpenRouter, and Gemini CLI/API with filter tabs.</p>
           </article>
           <article class="feat-card">
             <div class="feat-icon">📊</div>
@@ -740,14 +963,19 @@
             <p>Expandable analytics drawer showing live <code>%/hr</code> burn velocity, time-to-depletion before window reset, 7-day token chart, and top model breakdown.</p>
           </article>
           <article class="feat-card">
+            <div class="feat-icon">🍎</div>
+            <h3>Native SwiftUI + Win/Linux Parity</h3>
+            <p>True native macOS universal binary with genuine <code>NSVisualEffectView</code> blur and tiny RAM footprint, paired with full-parity Windows &amp; Linux builds.</p>
+          </article>
+          <article class="feat-card">
             <div class="feat-icon">🎨</div>
-            <h3>Glassmorphic Themes &amp; Hotkeys</h3>
-            <p>Switch between Obsidian, Frost, Midnight, or Auto Light/Dark system themes, plus permission-free global hotkeys (<code>⌥⇧O</code> / <code>⌥⇧P</code>) and 52px Compact Pill mode.</p>
+            <h3>Smart Alerts, Themes &amp; Hotkeys</h3>
+            <p>Threshold &amp; reset notifications, Obsidian / Frost / Midnight / Auto themes, global hotkeys (<code>⌥⇧O</code> / <code>⌥⇧P</code>), and 52px Compact Pill mode.</p>
           </article>
           <article class="feat-card">
             <div class="feat-icon">🛡</div>
-            <h3>SHA256-Verified Auto-Updates</h3>
-            <p>One-click GitHub Releases updates on macOS, Windows, and Linux with fail-closed SHA256 verification against <code>SHA256SUMS.txt</code> and zero telemetry.</p>
+            <h3>SHA256 Auto-Updates &amp; Zero Proxy</h3>
+            <p>One-click GitHub Releases updates with fail-closed SHA256 verification against <code>SHA256SUMS.txt</code>, zero traffic interception, and zero telemetry.</p>
           </article>
         </div>
       </div>
@@ -781,7 +1009,7 @@
       <div class="container">
         <div class="sec-head">
           <h2>Transparent by design</h2>
-          <p>Open-source MIT code you can audit in minutes — zero hidden network calls.</p>
+          <p>Open-source MIT code you can audit in minutes — zero hidden network calls, zero proxies.</p>
         </div>
         <div class="privacy-grid">
           <div class="privacy-card">
@@ -789,8 +1017,8 @@
             <p>Antigravity quotas are fetched directly from your local Language Server on <code>127.0.0.1</code> with zero API keys.</p>
           </div>
           <div class="privacy-card">
-            <h4>Strictly Opt-In Providers</h4>
-            <p>Claude Code and Codex CLI stay disabled until you toggle them on in Settings. Credentials never leave your machine.</p>
+            <h4>Encrypted Vault &amp; Zero Proxy</h4>
+            <p>Backup account sessions live in macOS Keychain / Electron <code>safeStorage</code>. No traffic proxy, no DOM injection, zero chat history loss.</p>
           </div>
           <div class="privacy-card">
             <h4>Fail-Closed Verification</h4>
@@ -803,7 +1031,7 @@
 
   <footer>
     <div class="container footer-inner">
-      <div><strong>OrbitHUD</strong> · MIT License · Built for developers</div>
+      <div><strong>OrbitHUD</strong> · MIT License · Local AI Quota Manager &amp; Smart Account Switcher</div>
       <div class="footer-links">
         <a href="https://github.com/mojtaba-afraz/OrbitHUD" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/mojtaba-afraz/OrbitHUD/releases/latest" target="_blank" rel="noopener">Releases</a>
@@ -814,10 +1042,18 @@
   </footer>
 
   <script>
+    const ACCOUNTS = [
+      { id: "work", label: "Work · Pro", email: "work@acme.dev", pct: 8, reset: "1h 12m", wkPct: 76, status: "active" },
+      { id: "personal", label: "Personal · Free", email: "me@gmail.com", pct: 100, reset: "Ready", wkPct: 92, status: "ready" },
+      { id: "backup", label: "Backup · Pro", email: "backup@acme.dev", pct: 0, reset: "42m", wkPct: 64, status: "cooldown" }
+    ];
+
     const MODELS = [
       { provider: "antigravity", name: "Gemini Models", short: "Gem 5h", pct: 78, reset: "3h 10m", wkPct: 86, wkReset: "5d 12h" },
       { provider: "claude", name: "Claude Code", short: "Cld 5h", pct: 34, reset: "1h 42m", wkPct: 72, wkReset: "4d 6h" },
-      { provider: "codex", name: "Codex CLI", short: "Codex", pct: 92, reset: "4h 18m", wkPct: 95, wkReset: "6d 1h" }
+      { provider: "codex", name: "Codex CLI", short: "Codex", pct: 92, reset: "4h 18m", wkPct: 95, wkReset: "6d 1h" },
+      { provider: "cursor", name: "Cursor", short: "Cursor", pct: 68, reset: "Monthly", wkPct: 68, wkReset: "18d" },
+      { provider: "copilot", name: "GitHub Copilot", short: "Copilot", pct: 84, reset: "Monthly", wkPct: 84, wkReset: "14d" }
     ];
 
     function semanticColor(pct) {
@@ -826,14 +1062,161 @@
       return "#3DDB94";
     }
 
+    let previewMode = "pool"; // "pool" | "bento" | "compact"
     let activeProvider = "all";
-    let isCompact = false;
+
+    function switchPreviewAccount(targetId) {
+      const target = ACCOUNTS.find(a => a.id === targetId);
+      if (!target || target.status === "cooldown") return;
+      ACCOUNTS.forEach(a => {
+        if (a.id === targetId) {
+          a.status = "active";
+        } else if (a.status === "active") {
+          a.status = a.pct < 10 ? "cooldown" : "ready";
+        }
+      });
+      document.getElementById("toast-title").textContent = `Switched to ${target.label}`;
+      document.getElementById("toast-sub").textContent = `Keychain session swapped (${target.pct}% 5h) — zero chat history lost`;
+      renderHUD();
+    }
+
+    function renderPoolView() {
+      const activeAcc = ACCOUNTS.find(a => a.status === "active");
+      const readyBackup = ACCOUNTS.find(a => a.status === "ready");
+      const bannerSlot = document.getElementById("smart-banner-slot");
+
+      if (activeAcc && activeAcc.pct <= 15 && readyBackup) {
+        bannerSlot.innerHTML = `
+          <div class="smart-banner">
+            <div>
+              <strong>5h quota low (${activeAcc.pct}%)</strong>
+              <span>Switch to ${readyBackup.label} (${readyBackup.pct}% 5h)</span>
+            </div>
+            <button class="smart-switch-cta" type="button" data-preview-switch="${readyBackup.id}">Switch</button>
+          </div>
+        `;
+      } else {
+        bannerSlot.innerHTML = "";
+      }
+
+      const fhSum = ACCOUNTS.reduce((s, a) => s + a.pct / 100, 0);
+      const wkSum = ACCOUNTS.reduce((s, a) => s + a.wkPct / 100, 0);
+      const fhAvg = Math.round((fhSum / ACCOUNTS.length) * 100);
+      const wkAvg = Math.round((wkSum / ACCOUNTS.length) * 100);
+      const usable = ACCOUNTS.filter(a => a.pct > 0 && a.wkPct > 0).length;
+      const cooldown = ACCOUNTS.filter(a => a.status === "cooldown").length;
+      const fhPoolStr = `${(Math.round(fhSum * 10) / 10).toFixed(1).replace(/\.0$/, "")}/${ACCOUNTS.length}`;
+      const wkPoolStr = `${(Math.round(wkSum * 10) / 10).toFixed(1).replace(/\.0$/, "")}/${ACCOUNTS.length}`;
+
+      const poolHtml = `
+        <div class="bento-item">
+          <div class="ring" style="background: conic-gradient(${semanticColor(fhAvg)} ${fhAvg * 3.6}deg, rgba(255,255,255,0.12) 0deg);">
+            <div class="ring-inner">${fhAvg}%</div>
+          </div>
+          <div class="bento-body">
+            <div class="bento-top">
+              <div class="bento-name-wrap">
+                <span class="bento-name">All Accounts</span>
+                <span class="count-pill">${ACCOUNTS.length}</span>
+              </div>
+              <span class="bento-stat" style="color:${semanticColor(fhAvg)};">5h: ${fhPoolStr}</span>
+            </div>
+            <div class="bento-sub">
+              <span>Weekly pool</span>
+              <span>${wkAvg}% · ${wkPoolStr}</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill" style="width:${wkAvg}%;background:${semanticColor(wkAvg)};"></div>
+            </div>
+            <div class="pool-chips">
+              <span class="pool-chip"><span class="pool-dot" style="background:#3DDB94"></span>${usable}/${ACCOUNTS.length} usable</span>
+              ${cooldown > 0 ? `<span class="pool-chip"><span class="pool-dot" style="background:#FAB838"></span>${cooldown} cooldown</span>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+
+      const sorted = [...ACCOUNTS].sort((a, b) => (a.status === "active" ? -1 : b.status === "active" ? 1 : b.pct - a.pct));
+      const accountsHtml = sorted.map(a => {
+        const col = semanticColor(a.pct);
+        const wkCol = semanticColor(a.wkPct);
+        const stLabel = a.status === "active" ? "Active" : a.status === "ready" ? "Ready" : "Cooldown";
+        const rightTop = a.status === "ready"
+          ? `<button class="acct-switch-btn" type="button" data-preview-switch="${a.id}">Switch</button>`
+          : `<span class="bento-stat" style="color:${col};">5h ${a.pct}%${a.reset !== "Ready" ? ` · ${a.reset}` : ""}</span>`;
+        return `
+          <div class="bento-item acct-card">
+            <div class="ring sm" style="background: conic-gradient(${col} ${Math.max(a.pct, 3) * 3.6}deg, rgba(255,255,255,0.12) 0deg);">
+              <div class="ring-inner">${a.pct}%</div>
+            </div>
+            <div class="bento-body">
+              <div class="bento-top">
+                <div class="bento-name-wrap">
+                  <span class="bento-name">${a.label}</span>
+                  <span class="status-pill ${a.status}">${stLabel}</span>
+                </div>
+                ${rightTop}
+              </div>
+              <div class="bento-sub">
+                <span>Weekly</span>
+                <span>${a.wkPct}% left</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:${a.wkPct}%;background:${wkCol};"></div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      document.getElementById("bento-list").innerHTML = poolHtml + accountsHtml;
+      document.querySelectorAll("[data-preview-switch]").forEach(btn => {
+        btn.addEventListener("click", () => switchPreviewAccount(btn.getAttribute("data-preview-switch")));
+      });
+    }
 
     function renderHUD() {
-      const items = activeProvider === "all" ? MODELS : MODELS.filter(m => m.provider === activeProvider);
+      const mainView = document.getElementById("hud-main-view");
+      const compactView = document.getElementById("hud-compact-view");
+      const providerTabs = document.getElementById("provider-tabs");
+      const bannerSlot = document.getElementById("smart-banner-slot");
       const bentoList = document.getElementById("bento-list");
       const compactRow = document.getElementById("compact-row");
 
+      if (previewMode === "compact") {
+        mainView.style.display = "none";
+        compactView.style.display = "block";
+        document.getElementById("live-hud-card").classList.add("compact");
+        compactRow.innerHTML = MODELS.slice(0, 4).map(m => {
+          const col = semanticColor(m.pct);
+          return `
+            <div class="compact-metric">
+              <div class="mini-ring" style="background: conic-gradient(${col} ${m.pct * 3.6}deg, rgba(255,255,255,0.12) 0deg);">
+                <div class="mini-ring-in"></div>
+              </div>
+              <div>
+                <div class="compact-val">${m.pct}%</div>
+                <div class="compact-lbl">${m.short}</div>
+              </div>
+            </div>
+          `;
+        }).join("");
+        return;
+      }
+
+      mainView.style.display = "block";
+      compactView.style.display = "none";
+      document.getElementById("live-hud-card").classList.remove("compact");
+
+      if (previewMode === "pool") {
+        providerTabs.style.display = "none";
+        renderPoolView();
+        return;
+      }
+
+      bannerSlot.innerHTML = "";
+      providerTabs.style.display = "grid";
+      const items = activeProvider === "all" ? MODELS.slice(0, 3) : MODELS.filter(m => m.provider === activeProvider);
       bentoList.innerHTML = items.map(m => {
         const col = semanticColor(m.pct);
         const wkCol = semanticColor(m.wkPct);
@@ -858,39 +1241,20 @@
           </div>
         `;
       }).join("");
-
-      compactRow.innerHTML = items.map(m => {
-        const col = semanticColor(m.pct);
-        return `
-          <div class="compact-metric">
-            <div class="mini-ring" style="background: conic-gradient(${col} ${m.pct * 3.6}deg, rgba(255,255,255,0.12) 0deg);">
-              <div class="mini-ring-in"></div>
-            </div>
-            <div>
-              <div class="compact-val">${m.pct}%</div>
-              <div class="compact-lbl">${m.short}</div>
-            </div>
-          </div>
-        `;
-      }).join("");
-
-      document.getElementById("hud-bento-view").style.display = isCompact ? "none" : "block";
-      document.getElementById("hud-compact-view").style.display = isCompact ? "block" : "none";
-      document.getElementById("live-hud-card").classList.toggle("compact", isCompact);
     }
 
-    document.getElementById("mode-bento").addEventListener("click", () => {
-      isCompact = false;
-      document.getElementById("mode-bento").classList.add("active");
-      document.getElementById("mode-compact").classList.remove("active");
+    function setPreviewMode(mode) {
+      previewMode = mode;
+      document.getElementById("mode-pool").classList.toggle("active", mode === "pool");
+      document.getElementById("mode-bento").classList.toggle("active", mode === "bento");
+      document.getElementById("mode-compact").classList.toggle("active", mode === "compact");
       renderHUD();
-    });
-    document.getElementById("mode-compact").addEventListener("click", () => {
-      isCompact = true;
-      document.getElementById("mode-compact").classList.add("active");
-      document.getElementById("mode-bento").classList.remove("active");
-      renderHUD();
-    });
+    }
+
+    document.getElementById("mode-pool").addEventListener("click", () => setPreviewMode("pool"));
+    document.getElementById("mode-bento").addEventListener("click", () => setPreviewMode("bento"));
+    document.getElementById("mode-compact").addEventListener("click", () => setPreviewMode("compact"));
+
     document.querySelectorAll(".ptab").forEach(btn => {
       btn.addEventListener("click", () => {
         activeProvider = btn.dataset.provider;
@@ -935,7 +1299,6 @@
       } catch {}
     });
 
-    // OS Auto-Detection for Primary CTA
     (function detectOS() {
       const ua = (navigator.userAgent || "").toLowerCase();
       const btn = document.getElementById("primary-download-btn");

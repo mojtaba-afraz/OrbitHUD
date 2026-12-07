@@ -63,6 +63,18 @@ class QuotaAlertEvaluator {
     this.states.clear();
   }
 
+  resetGroupIds(groupIds = []) {
+    const set = new Set(Array.isArray(groupIds) ? groupIds : Array.from(groupIds || []));
+    if (set.size === 0) return;
+    for (const key of Array.from(this.states.keys())) {
+      const sep = key.indexOf("::");
+      const gid = sep >= 0 ? key.slice(0, sep) : key;
+      if (set.has(gid)) {
+        this.states.delete(key);
+      }
+    }
+  }
+
   /**
    * @param {Array} groups Visible & enabled quota groups
    * @param {{ enabled?: boolean, lowThresholdPercent?: number, notifyOnReset?: boolean }} config

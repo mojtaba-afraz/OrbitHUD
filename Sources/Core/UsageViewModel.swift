@@ -5,6 +5,7 @@ import ServiceManagement
 public enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "general"
     case providers = "providers"
+    case accounts = "accounts"
     case appearance = "appearance"
     case alerts = "alerts"
 
@@ -14,6 +15,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "General"
         case .providers: return "Providers"
+        case .accounts: return "Accounts"
         case .appearance: return "Appearance"
         case .alerts: return "Alerts & Shortcuts"
         }
@@ -23,6 +25,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "slider.horizontal.3"
         case .providers: return "square.grid.2x2"
+        case .accounts: return "person.2.circle"
         case .appearance: return "paintbrush"
         case .alerts: return "bell.badge"
         }
@@ -182,6 +185,96 @@ public final class UsageViewModel: ObservableObject {
                 onWindowConfigChanged?()
             }
         }
+    }
+
+    // MARK: - Antigravity Account Switcher (Strictly Opt-In)
+    @Published public var accountSwitcherEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(accountSwitcherEnabled, forKey: "accountSwitcherEnabled_v1")
+            if !accountSwitcherEnabled {
+                suggestedSwitchTarget = nil
+                isAwaitingNewAccountLogin = false
+                accountSwitcherNotice = nil
+                accountSwitcherError = nil
+            } else {
+                isAccountPoolExpanded = true
+            }
+            onWindowConfigChanged?()
+        }
+    }
+    @Published public var isAccountPoolExpanded: Bool = true {
+        didSet {
+            if oldValue != isAccountPoolExpanded {
+                onWindowConfigChanged?()
+            }
+        }
+    }
+    @Published public private(set) var savedAccounts: [AntigravityAccountProfile] = [] {
+        didSet {
+            if (oldValue.count >= 2) != (savedAccounts.count >= 2)
+                || (isAccountPoolExpanded && oldValue.count != savedAccounts.count) {
+                onWindowConfigChanged?()
+            }
+        }
+    }
+    @Published public private(set) var activeAccountStatus: AntigravityUserStatus? = nil
+    @Published public var accountSwitchMode: AccountSwitchMode {
+        didSet {
+            UserDefaults.standard.set(accountSwitchMode.rawValue, forKey: "accountSwitchMode_v1")
+            if accountSwitchMode == .off {
+                suggestedSwitchTarget = nil
+            }
+        }
+    }
+    @Published public var accountSwitchThresholdPercent: Int {
+        didSet {
+            let valid = [5, 10, 15].contains(accountSwitchThresholdPercent) ? accountSwitchThresholdPercent : 5
+            if valid != accountSwitchThresholdPercent {
+                accountSwitchThresholdPercent = valid
+                return
+            }
+            UserDefaults.standard.set(valid, forKey: "accountSwitchThresholdPercent_v1")
+        }
+    }
+    @Published public private(set) var isSwitchingAccount: Bool = false
+    @Published public private(set) var isAwaitingNewAccountLogin: Bool = false
+    @Published public var accountSwitcherNotice: String? = nil
+    @Published public var accountSwitcherError: String? = nil
+    @Published public var suggestedSwitchTarget: AntigravityAccountProfile? = nil {
+        didSet {
+            if (oldValue == nil) != (suggestedSwitchTarget == nil) || oldValue?.id != suggestedSwitchTarget?.id {
+                onWindowConfigChanged?()
+            }
+        }
+    }
+
+    public var activeAccountProfile: AntigravityAccountProfile? {
+        savedAccounts.first(where: \.isActive)
+    }
+
+    public var shouldShowAccountHeaderBadge: Bool {
+        accountSwitcherEnabled && savedAccounts.count > 1 && activeAccountProfile != nil
+    }
+
+    public var shouldShowAggregatedAccountsCard: Bool {
+        accountSwitcherEnabled
+            && savedAccounts.count >= 2
+            && enabledProviders.contains(.antigravity)
+            && (activeProviderFilter == "all" || activeProviderFilter == QuotaProviderID.antigravity.rawValue)
+    }
+
+    public func aggregatedAccountsUsage(relativeTo now: Date = Date()) -> AggregatedAccountsUsage? {
+        guard shouldShowAggregatedAccountsCard else { return nil }
+        return AggregatedAccountsUsage.compute(from: savedAccounts, now: now)
+    }
+
+    public func estimatedAggregateCardHeight(includeSpacing: Bool) -> CGFloat {
+        guard shouldShowAggregatedAccountsCard else { return 0 }
+        let count = savedAccounts.count
+        let expandedExtra: CGFloat = isAccountPoolExpanded
+            ? (9 + CGFloat(count) * 62 + CGFloat(max(count - 1, 0)) * 7)
+            : 0
+        return 104 + expandedExtra + (includeSpacing ? 9 : 0)
     }
 
     public var isUpdateBannerVisible: Bool {
@@ -403,6 +496,10 @@ public final class UsageViewModel: ObservableObject {
     private let transcriptAggregator = TranscriptUsageAggregator()
     private let alertEvaluator = QuotaAlertEvaluator()
     private let burnRateTracker = QuotaBurnRateTracker()
+    private let accountCredentialStore = MacOSAntigravityCredentialStore()
+    private lazy var accountVault = AntigravityAccountVault(credentialStore: accountCredentialStore)
+    private var lastAutoSwitchAttemptAt: Date?
+    private var dismissedSuggestionKey: String?
     private var refreshTimer: Timer?
     private var updateCheckTimer: Timer?
     private var initialUpdateCheckWorkItem: DispatchWorkItem?
@@ -417,6 +514,9 @@ public final class UsageViewModel: ObservableObject {
     private var consecutiveAgyDisconnects: Int = 0
     private var pendingRefresh: Bool = false
     private var pendingForceExternal: Bool = false
+    private var pendingUserInitiated: Bool = false
+    private var pendingNewAccountRetryCount: Int = 0
+    private var pendingNewAccountRetryWorkItem: DispatchWorkItem?
     private var pendingWatcherForceExternal: Bool = false
     private var watcherSources: [DispatchSourceFileSystemObject] = []
     private var watcherDebounceWorkItem: DispatchWorkItem?
@@ -478,7 +578,16 @@ public final class UsageViewModel: ObservableObject {
             self.notifyOnQuotaReset = true
         }
 
+        let switcherEnabled = UserDefaults.standard.bool(forKey: "accountSwitcherEnabled_v1")
+        self.accountSwitcherEnabled = switcherEnabled
+        self.accountSwitchMode = AccountSwitchMode.sanitized(UserDefaults.standard.string(forKey: "accountSwitchMode_v1"))
+        let savedSwitchThreshold = UserDefaults.standard.integer(forKey: "accountSwitchThresholdPercent_v1")
+        self.accountSwitchThresholdPercent = [5, 10, 15].contains(savedSwitchThreshold) ? savedSwitchThreshold : 5
+
         didFinishInit = true
+        if switcherEnabled {
+            self.savedAccounts = accountVault.listProfiles()
+        }
         restartTimer()
         setupAuthAndDaemonWatchers()
         loadConfiguredManualKeysAsync()
@@ -493,6 +602,7 @@ public final class UsageViewModel: ObservableObject {
         updateCheckTimer?.invalidate()
         initialUpdateCheckWorkItem?.cancel()
         watcherDebounceWorkItem?.cancel()
+        pendingNewAccountRetryWorkItem?.cancel()
         for source in watcherSources {
             source.cancel()
         }
@@ -642,6 +752,9 @@ public final class UsageViewModel: ObservableObject {
 
     private func updateAdaptivePollingInterval() {
         let needsFastRecovery: Bool = {
+            if accountSwitcherEnabled && isAwaitingNewAccountLogin {
+                return true
+            }
             guard enabledProviders.contains(.antigravity),
                   let state = providerStatuses[.antigravity]?.state else {
                 return false
@@ -753,20 +866,26 @@ public final class UsageViewModel: ObservableObject {
             isManualRefreshing = true
             claudeFetcher.clearKeychainDenial()
             copilotFetcher.clearKeychainDenial()
+            if accountSwitcherEnabled {
+                accountCredentialStore.clearKeychainDenial()
+            }
         }
         if isRefreshInFlight {
             pendingRefresh = true
             pendingForceExternal = pendingForceExternal || forceExternal
+            pendingUserInitiated = pendingUserInitiated || userInitiated
             return
         }
         isRefreshInFlight = true
 
         repeat {
             let effectiveForceExternal = forceExternal || pendingForceExternal
+            let effectiveUserInitiated = userInitiated || pendingUserInitiated
             pendingRefresh = false
             pendingForceExternal = false
+            pendingUserInitiated = false
 
-            await performRefresh(forceExternal: effectiveForceExternal)
+            await performRefresh(forceExternal: effectiveForceExternal, userInitiated: effectiveUserInitiated)
         } while pendingRefresh
 
         isRefreshInFlight = false
@@ -775,7 +894,7 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
-    private func performRefresh(forceExternal: Bool) async {
+    private func performRefresh(forceExternal: Bool, userInitiated: Bool = false) async {
         let now = Date()
         let activeProviders = self.enabledProviders
         let cacheSnapshot = self.externalCache
@@ -788,9 +907,17 @@ public final class UsageViewModel: ObservableObject {
         let openRouterFetcher = self.openRouterFetcher
         let geminiFetcher = self.geminiFetcher
 
-        let agyTask: Task<AntigravityQuotaFetchResult?, Never> = Task.detached(priority: .utility) {
-            guard activeProviders.contains(.antigravity) else { return nil }
-            return await agyFetcher.fetchLiveQuotaResult()
+        let agyEnabled = activeProviders.contains(.antigravity)
+        let shouldFetchAgyUserStatus = self.accountSwitcherEnabled && agyEnabled
+
+        let agyTask: Task<(quota: AntigravityQuotaFetchResult, userStatus: AntigravityUserStatus?)?, Never> = Task.detached(priority: .utility) {
+            guard agyEnabled else { return nil }
+            let quotaRes = await agyFetcher.fetchLiveQuotaResult()
+            var userStatus: AntigravityUserStatus? = nil
+            if shouldFetchAgyUserStatus, case .connected = quotaRes {
+                userStatus = await agyFetcher.fetchUserStatus()
+            }
+            return (quotaRes, userStatus)
         }
 
         let claudeTask: Task<(result: ExternalProviderFetchResult, fingerprint: String?, fromCache: Bool)?, Never> = Task.detached(priority: .utility) {
@@ -870,7 +997,9 @@ public final class UsageViewModel: ObservableObject {
             aggregator.collectUsageSummary()
         }
 
-        let agyResult = await agyTask.value
+        let agyOut = await agyTask.value
+        let agyResult = agyOut?.quota
+        let fetchedAgyUserStatus = agyOut?.userStatus
         let claudeOut = await claudeTask.value
         let codexOut = await codexTask.value
         let cursorOut = await cursorTask.value
@@ -890,6 +1019,14 @@ public final class UsageViewModel: ObservableObject {
                 consecutiveAgyDisconnects = 0
                 mergedGroups.append(contentsOf: liveAgyGroups)
                 newStatuses[.antigravity] = ProviderStatusInfo(providerId: .antigravity, state: .connected)
+                if accountSwitcherEnabled {
+                    handleConnectedAntigravityAccountSync(
+                        userStatus: fetchedAgyUserStatus,
+                        liveGroups: liveAgyGroups,
+                        now: now,
+                        userInitiated: userInitiated
+                    )
+                }
 
             case .authRequired(let message):
                 // Immediately clear stale quota from previous account on logout
@@ -899,6 +1036,10 @@ public final class UsageViewModel: ObservableObject {
                     state: .authRequired,
                     message: message
                 )
+                if accountSwitcherEnabled && !isAwaitingNewAccountLogin {
+                    accountVault.markActiveNeedsRelogin()
+                    savedAccounts = accountVault.listProfiles()
+                }
 
             case .disconnected(let message):
                 consecutiveAgyDisconnects += 1
@@ -1004,6 +1145,323 @@ public final class UsageViewModel: ObservableObject {
 
         if mergedGroups.map(\.id) != prevIds || self.visibleStatusCards != prevStatusCards {
             onWindowConfigChanged?()
+        }
+    }
+
+    // MARK: - Antigravity Account Switcher
+
+    private var currentAntigravityGroupIds: Set<String> {
+        Set(
+            snapshot.quotaGroups
+                .filter { $0.providerId == QuotaProviderID.antigravity.rawValue || $0.providerId.isEmpty }
+                .map(\.id)
+        )
+    }
+
+    private func resetAntigravityAlertAndBurnRateState() {
+        let groupIds = currentAntigravityGroupIds
+        guard !groupIds.isEmpty else { return }
+        alertEvaluator.reset(groupIds: groupIds)
+        burnRateTracker.clearSamples(forGroupIds: groupIds)
+    }
+
+    public func setAccountSwitcherEnabled(_ enabled: Bool) {
+        accountSwitcherEnabled = enabled
+        if enabled {
+            accountCredentialStore.clearKeychainDenial()
+            savedAccounts = accountVault.listProfiles()
+            Task {
+                await snapshotCurrentAccount(silent: true)
+            }
+        }
+    }
+
+    public func clearAccountBannerMessages() {
+        accountSwitcherNotice = nil
+        accountSwitcherError = nil
+    }
+
+    public func dismissSuggestedSwitch() {
+        if let target = suggestedSwitchTarget {
+            dismissedSuggestionKey = "\(activeAccountProfile?.id ?? "none")->\(target.id)"
+        }
+        suggestedSwitchTarget = nil
+    }
+
+    public func snapshotCurrentAccount(label: String? = nil, silent: Bool = false) async {
+        if !silent {
+            accountSwitcherError = nil
+            accountSwitcherNotice = nil
+        }
+        accountCredentialStore.clearKeychainDenial()
+
+        let userStatus = await quotaFetcher.fetchUserStatus()
+        let agyGroups = snapshot.quotaGroups.filter { $0.providerId == QuotaProviderID.antigravity.rawValue }
+
+        do {
+            let profile = try accountVault.snapshotCurrentAccount(
+                label: label,
+                userStatus: userStatus,
+                quotaGroups: agyGroups
+            )
+            self.activeAccountStatus = userStatus
+            self.savedAccounts = accountVault.listProfiles()
+            if !silent {
+                self.accountSwitcherNotice = "Saved snapshot for \(profile.label)"
+            }
+        } catch {
+            if !silent {
+                self.accountSwitcherError = error.localizedDescription
+            }
+        }
+    }
+
+    public func renameAccount(id: String, label: String) {
+        if accountVault.renameProfile(id: id, newLabel: label) != nil {
+            savedAccounts = accountVault.listProfiles()
+        }
+    }
+
+    public func deleteAccount(id: String) {
+        accountSwitcherError = nil
+        do {
+            try accountVault.removeProfile(id: id)
+            savedAccounts = accountVault.listProfiles()
+            if suggestedSwitchTarget?.id == id {
+                suggestedSwitchTarget = nil
+            }
+        } catch {
+            accountSwitcherError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func switchToAccount(id: String) async -> AccountSwitchOutcome {
+        guard !isSwitchingAccount else {
+            let msg = AntigravityAccountError.switchInProgress.localizedDescription
+            accountSwitcherError = msg
+            return .failed(message: msg)
+        }
+
+        isSwitchingAccount = true
+        accountSwitcherError = nil
+        accountSwitcherNotice = nil
+        accountCredentialStore.clearKeychainDenial()
+
+        defer {
+            isSwitchingAccount = false
+        }
+
+        do {
+            let result = try accountVault.performAtomicCredentialSwitch(to: id)
+            savedAccounts = accountVault.listProfiles()
+            suggestedSwitchTarget = nil
+            dismissedSuggestionKey = nil
+
+            if result.alreadyActive {
+                accountSwitcherNotice = "\(result.profile.label) is already active."
+                return .alreadyActive(profile: result.profile)
+            }
+
+            // Prevent false "Quota Reset 100%" alerts and mixed burn-rate samples across accounts
+            resetAntigravityAlertAndBurnRateState()
+            isAwaitingNewAccountLogin = false
+            activeAccountStatus = AntigravityUserStatus(
+                email: result.profile.email,
+                name: result.profile.name,
+                plan: result.profile.plan,
+                profilePictureUrl: result.profile.profilePictureUrl
+            )
+
+            // Restart local Language Server so it drops in-memory credential cache
+            _ = await quotaFetcher.requestRestart()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+
+            // Ephemeral 1-shot CDP reload if Antigravity exposes DevToolsActivePort
+            let reloadedViaCDP = await AntigravityCDPReloader.reloadActiveAntigravityWindow()
+
+            LanguageServerQuotaFetcher.clearCachedConnection()
+
+            // Give the restarted LS a brief window to come back up, then refresh
+            for attempt in 0..<4 {
+                let delayNs: UInt64 = attempt == 0 ? 500_000_000 : 900_000_000
+                try? await Task.sleep(nanoseconds: delayNs)
+                await refreshNow(forceExternal: false)
+                if providerStatuses[.antigravity]?.state == .connected {
+                    break
+                }
+            }
+
+            accountSwitcherNotice = reloadedViaCDP
+                ? "Switched to \(result.profile.label)"
+                : "Switched to \(result.profile.label). Reload Antigravity if its UI still shows the previous account."
+            return .switched(profile: result.profile, reloadedViaCDP: reloadedViaCDP)
+        } catch {
+            savedAccounts = accountVault.listProfiles()
+            accountSwitcherError = error.localizedDescription
+            return .failed(message: error.localizedDescription)
+        }
+    }
+
+    public func beginAddAccountFlow() async {
+        guard !isSwitchingAccount else { return }
+        accountSwitcherError = nil
+        accountSwitcherNotice = nil
+        accountCredentialStore.clearKeychainDenial()
+
+        let userStatus = await quotaFetcher.fetchUserStatus()
+        let agyGroups = snapshot.quotaGroups.filter { $0.providerId == QuotaProviderID.antigravity.rawValue }
+
+        do {
+            _ = try accountVault.snapshotCurrentAccount(
+                userStatus: userStatus,
+                quotaGroups: agyGroups
+            )
+            savedAccounts = accountVault.listProfiles()
+        } catch {
+            accountSwitcherError = "Could not back up current account before logout: \(error.localizedDescription)"
+            return
+        }
+
+        let loggedOut = await quotaFetcher.requestAuthLogout()
+        _ = await AntigravityCDPReloader.reloadActiveAntigravityWindow()
+        pendingNewAccountRetryWorkItem?.cancel()
+        pendingNewAccountRetryCount = 0
+        isAwaitingNewAccountLogin = true
+        updateAdaptivePollingInterval()
+        accountSwitcherNotice = loggedOut
+            ? "Signed out of Antigravity. Sign in with your next Google account — OrbitHUD will save it automatically."
+            : "Current account backed up. Sign out and sign in with your next account inside Antigravity — OrbitHUD will save it automatically."
+    }
+
+    public func cancelAddAccountFlow() {
+        pendingNewAccountRetryWorkItem?.cancel()
+        pendingNewAccountRetryCount = 0
+        isAwaitingNewAccountLogin = false
+        accountSwitcherNotice = nil
+        updateAdaptivePollingInterval()
+    }
+
+    private func scheduleNewAccountCredentialRetry() {
+        guard pendingNewAccountRetryCount < 4 else { return }
+        pendingNewAccountRetryCount += 1
+        pendingNewAccountRetryWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isAwaitingNewAccountLogin else { return }
+            Task { @MainActor [weak self] in
+                await self?.refreshNow(forceExternal: false)
+            }
+        }
+        pendingNewAccountRetryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func handleConnectedAntigravityAccountSync(
+        userStatus: AntigravityUserStatus?,
+        liveGroups: [QuotaGroup],
+        now: Date,
+        userInitiated: Bool
+    ) {
+        let prevEmail = activeAccountStatus?.email ?? activeAccountProfile?.email
+        let newEmail = userStatus?.email
+        let emailChanged: Bool = {
+            guard let newEmail, !newEmail.isEmpty else { return false }
+            guard let prevEmail, !prevEmail.isEmpty else { return true }
+            return newEmail.caseInsensitiveCompare(prevEmail) != .orderedSame
+        }()
+
+        let activeEmailInVault: Bool = {
+            guard let newEmail, !newEmail.isEmpty else { return false }
+            return savedAccounts.contains { $0.email.caseInsensitiveCompare(newEmail) == .orderedSame }
+        }()
+
+        if emailChanged {
+            resetAntigravityAlertAndBurnRateState()
+            suggestedSwitchTarget = nil
+            dismissedSuggestionKey = nil
+        }
+
+        if let userStatus {
+            activeAccountStatus = userStatus
+        }
+
+        let shouldReadOSCred = emailChanged || isAwaitingNewAccountLogin || savedAccounts.isEmpty || !activeEmailInVault || userInitiated
+        if userInitiated || (isAwaitingNewAccountLogin && (emailChanged || !activeEmailInVault)) {
+            accountCredentialStore.clearKeychainDenial()
+        }
+
+        let syncResult = accountVault.syncActiveSessionDetailed(
+            userStatus: userStatus,
+            quotaGroups: liveGroups,
+            syncCredentialFromOS: shouldReadOSCred,
+            now: now
+        )
+        savedAccounts = syncResult.profiles
+
+        if isAwaitingNewAccountLogin, let newEmail, !newEmail.isEmpty, (emailChanged || !activeEmailInVault) {
+            if syncResult.savedEmailInVault {
+                pendingNewAccountRetryWorkItem?.cancel()
+                pendingNewAccountRetryCount = 0
+                isAwaitingNewAccountLogin = false
+                accountSwitcherError = nil
+                accountSwitcherNotice = "Detected & saved new account: \(newEmail)"
+                updateAdaptivePollingInterval()
+            } else if case .denied(let status) = syncResult.credentialOutcome {
+                pendingNewAccountRetryWorkItem?.cancel()
+                isAwaitingNewAccountLogin = false
+                accountSwitcherError = "Signed in as \(newEmail), but Keychain access was denied (\(status)). Click Snapshot to grant access and save it."
+                updateAdaptivePollingInterval()
+            } else {
+                accountSwitcherNotice = "Signed in as \(newEmail) — waiting for Keychain session..."
+                scheduleNewAccountCredentialRetry()
+            }
+        } else if !isAwaitingNewAccountLogin, !activeEmailInVault, syncResult.savedEmailInVault, let newEmail, !newEmail.isEmpty {
+            accountSwitcherNotice = "Detected & saved account: \(newEmail)"
+        }
+
+        evaluateSmartAccountSwitch(now: now)
+    }
+
+    private func evaluateSmartAccountSwitch(now: Date) {
+        guard accountSwitchMode != .off,
+              !isSwitchingAccount,
+              !isAwaitingNewAccountLogin,
+              let active = activeAccountProfile else {
+            suggestedSwitchTarget = nil
+            return
+        }
+
+        let activeFiveHourPct = active.effectiveFiveHourPercent(now: now)
+        guard activeFiveHourPct <= accountSwitchThresholdPercent else {
+            if suggestedSwitchTarget != nil {
+                suggestedSwitchTarget = nil
+            }
+            return
+        }
+
+        guard let candidate = AntigravityAccountVault.selectBestStandbyCandidate(
+            from: savedAccounts,
+            now: now,
+            minFiveHourPercent: 15,
+            minWeeklyPercent: 10
+        ) else {
+            suggestedSwitchTarget = nil
+            return
+        }
+
+        if accountSwitchMode == .auto {
+            if let last = lastAutoSwitchAttemptAt, now.timeIntervalSince(last) < 60.0 {
+                return
+            }
+            lastAutoSwitchAttemptAt = now
+            Task { [weak self] in
+                await self?.switchToAccount(id: candidate.id)
+            }
+        } else if accountSwitchMode == .suggest {
+            let cycleKey = "\(active.id)->\(candidate.id)"
+            if dismissedSuggestionKey != cycleKey {
+                suggestedSwitchTarget = candidate
+            }
         }
     }
 }

@@ -28,6 +28,8 @@ struct SettingsView: View {
                         GeneralSettingsTab(viewModel: viewModel, palette: palette)
                     case .providers:
                         ProvidersSettingsTab(viewModel: viewModel, palette: palette)
+                    case .accounts:
+                        AccountsSettingsTab(viewModel: viewModel, palette: palette)
                     case .appearance:
                         AppearanceSettingsTab(viewModel: viewModel, palette: palette)
                     case .alerts:
@@ -37,7 +39,7 @@ struct SettingsView: View {
                 .padding(18)
             }
         }
-        .frame(width: 560, height: 500)
+        .frame(width: 620, height: 520)
         .background(palette.resolved.isLight ? Color(nsColor: .windowBackgroundColor) : Color(red: 0.08, green: 0.09, blue: 0.13))
         .environment(\.colorScheme, palette.colorScheme)
     }
@@ -785,5 +787,179 @@ private struct AlertsShortcutsSettingsTab: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(Capsule().fill(color.opacity(0.14)))
+    }
+}
+
+// MARK: - Tab 3: Accounts
+
+private struct AccountsSettingsTab: View {
+    @ObservedObject var viewModel: UsageViewModel
+    let palette: ThemePalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsSectionCard(
+                title: "Antigravity Account Switcher (Opt-In)",
+                subtitle: "Switch between multiple Google Antigravity accounts without losing chat history or workspaces. Backup sessions are stored encrypted in macOS Keychain.",
+                palette: palette
+            ) {
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.accountSwitcherEnabled },
+                        set: { viewModel.setAccountSwitcherEnabled($0) }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable Antigravity Account Switcher")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        Text("Reads and updates your local Antigravity Keychain item only when enabled.")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(palette.mutedText)
+                    }
+                }
+            }
+
+            if viewModel.accountSwitcherEnabled {
+                if viewModel.isAwaitingNewAccountLogin {
+                    SettingsSectionCard(title: "Waiting for New Sign-In", palette: palette) {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("Sign in with your next Google account inside Antigravity. OrbitHUD will automatically detect and encrypt it into your vault.")
+                                .font(.system(size: 11, design: .rounded))
+                                .foregroundColor(palette.secondaryText)
+                            Spacer()
+                            Button("Cancel") {
+                                viewModel.cancelAddAccountFlow()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                if let err = viewModel.accountSwitcherError {
+                    SettingsSectionCard(title: "Account Switcher Notice", palette: palette) {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(palette.semanticWarning)
+                            Text(err)
+                                .font(.system(size: 11, design: .rounded))
+                                .foregroundColor(palette.primaryText)
+                            Spacer()
+                            Button("Dismiss") { viewModel.clearAccountBannerMessages() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    }
+                } else if let notice = viewModel.accountSwitcherNotice {
+                    SettingsSectionCard(title: "Account Switcher", palette: palette) {
+                        HStack {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(palette.semanticHealthy)
+                            Text(notice)
+                                .font(.system(size: 11, design: .rounded))
+                                .foregroundColor(palette.primaryText)
+                            Spacer()
+                            Button("Dismiss") { viewModel.clearAccountBannerMessages() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    }
+                }
+
+                SettingsSectionCard(
+                    title: "Saved Accounts",
+                    subtitle: "Active account is queried live; inactive accounts show their latest stored quota snapshot and automatically project expired reset windows.",
+                    palette: palette
+                ) {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await viewModel.snapshotCurrentAccount() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "camera")
+                                Text("Snapshot Current")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isSwitchingAccount)
+
+                        Button {
+                            Task { await viewModel.beginAddAccountFlow() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "person.badge.plus")
+                                Text("Add Account")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.semanticHealthy)
+                        .controlSize(.small)
+                        .disabled(viewModel.isSwitchingAccount || viewModel.isAwaitingNewAccountLogin)
+
+                        Spacer()
+                    }
+
+                    if viewModel.savedAccounts.isEmpty {
+                        Text("No saved profiles yet. Click \"Snapshot Current\" while signed into Antigravity.")
+                            .font(.system(size: 11, design: .rounded))
+                            .foregroundColor(palette.mutedText)
+                            .padding(.top, 4)
+                    } else {
+                        ForEach(viewModel.savedAccounts) { profile in
+                            AccountProfileCardView(
+                                profile: profile,
+                                viewModel: viewModel,
+                                palette: palette,
+                                compact: false
+                            )
+                        }
+                    }
+                }
+
+                SettingsSectionCard(
+                    title: "Smart Switch & Automation",
+                    subtitle: "Optionally suggest or trigger a switch when your active 5-hour quota drops low and a ready backup account has >15% 5h and >10% weekly remaining.",
+                    palette: palette
+                ) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mode")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundColor(palette.primaryText)
+                        Picker("Smart Switch Mode", selection: $viewModel.accountSwitchMode) {
+                            ForEach(AccountSwitchMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        Text(viewModel.accountSwitchMode.subtitle)
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(palette.mutedText)
+                    }
+
+                    if viewModel.accountSwitchMode != .off {
+                        Divider().overlay(palette.divider)
+
+                        HStack {
+                            Text("5h Trigger Threshold")
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundColor(palette.primaryText)
+                            Spacer()
+                            Picker("Threshold", selection: $viewModel.accountSwitchThresholdPercent) {
+                                ForEach([5, 10, 15], id: \.self) { pct in
+                                    Text("\(pct)%").tag(pct)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 180)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
