@@ -201,14 +201,12 @@ struct ShowcaseBannerRenderer {
             savedAccounts: accounts
         )
 
-        guard let fullWidgetCG = renderSwiftUIWidget(viewModel: fullVM, scale: 3.0),
-              let compactWidgetCG = renderSwiftUIWidget(viewModel: compactVM, scale: 3.0) else {
+        guard let (fullWidgetCG, fullSize) = renderFullBentoHUD(viewModel: fullVM, scale: 3.0),
+              let (compactWidgetCG, compactSize) = renderCompactPillHUD(viewModel: compactVM, scale: 3.0) else {
             fputs("❌ Failed to render SwiftUI UsageWidgetView offscreen\n", stderr)
             exit(1)
         }
 
-        let fullSize = UsageWidgetLayout.targetSize(for: fullVM)
-        let compactSize = UsageWidgetLayout.targetSize(for: compactVM)
         print("Rendered 1:1 SwiftUI widgets -> Full: \(Int(fullSize.width))x\(Int(fullSize.height))pt, Compact: \(Int(compactSize.width))x\(Int(compactSize.height))pt")
 
         renderShowcase(
@@ -235,87 +233,204 @@ struct ShowcaseBannerRenderer {
     }
 
     @MainActor
-    static func renderSwiftUIWidget(viewModel: UsageViewModel, scale: CGFloat) -> CGImage? {
-        let size = UsageWidgetLayout.targetSize(for: viewModel)
-        let cornerRadius: CGFloat = viewModel.isCompactMode ? 22 : 24
-        let wrapped = ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    static func renderFullBentoHUD(viewModel: UsageViewModel, scale: CGFloat) -> (CGImage, CGSize)? {
+        let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
+        let view = ZStack {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.063, green: 0.082, blue: 0.129).opacity(0.86),
-                            Color(red: 0.031, green: 0.043, blue: 0.071).opacity(0.92)
+                            Color(red: 0.068, green: 0.088, blue: 0.138).opacity(0.92),
+                            Color(red: 0.035, green: 0.047, blue: 0.078).opacity(0.96)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
-            UsageWidgetView(viewModel: viewModel, windowRole: .floatingHUD)
+
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: palette.windowGradient,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: palette.windowBorder,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    OrbitHUDLogoVectorView(size: 15)
+
+                    Text("OrbitHUD")
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundColor(palette.primaryText)
+                        .fixedSize()
+
+                    Circle()
+                        .fill(palette.semanticHealthy)
+                        .frame(width: 5.5, height: 5.5)
+
+                    Text("Float")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundColor(palette.mutedText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(palette.controlFill))
+
+                    if let acct = viewModel.activeAccountProfile {
+                        Text(acct.label)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(palette.secondaryText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(palette.controlFill))
+                    }
+
+                    Spacer()
+                }
+                .frame(height: 22)
+
+                if viewModel.suggestedSwitchTarget != nil {
+                    SmartSwitchBannerView(viewModel: viewModel, palette: palette)
+                }
+
+                if viewModel.enabledProviders.count > 1 {
+                    ProviderFilterBarView(viewModel: viewModel)
+                }
+
+                QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "showcase")
+            }
+            .padding(13)
         }
-        .frame(width: size.width, height: size.height)
-        .environment(\.colorScheme, .dark)
+        .frame(width: 356)
+        .fixedSize(horizontal: false, vertical: true)
+        .environment(\.colorScheme, palette.colorScheme)
 
-        let hosting = NSHostingView(rootView: wrapped)
-        hosting.frame = CGRect(origin: .zero, size: size)
-        hosting.appearance = NSAppearance(named: .darkAqua)
-        hosting.wantsLayer = true
-
-        let screenOrigin = NSScreen.main?.frame.origin ?? .zero
-        let window = NSWindow(
-            contentRect: CGRect(origin: screenOrigin, size: size),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = hosting
-        window.orderFrontRegardless()
-
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-        hosting.layoutSubtreeIfNeeded()
-        hideVisualEffectViews(in: hosting)
-        if let rootLayer = hosting.layer {
-            applyContentsScale(scale, to: rootLayer)
-        }
-
-        let pixelW = Int(size.width * scale)
-        let pixelH = Int(size.height * scale)
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixelW,
-            pixelsHigh: pixelH,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            window.close()
-            return nil
-        }
-        rep.size = size
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-        window.close()
-        return rep.cgImage
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        renderer.isOpaque = false
+        guard let cg = renderer.cgImage else { return nil }
+        return (cg, CGSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
     }
 
-    static func hideVisualEffectViews(in view: NSView) {
-        if view is NSVisualEffectView {
-            view.isHidden = true
+    @MainActor
+    static func renderCompactPillHUD(viewModel: UsageViewModel, scale: CGFloat) -> (CGImage, CGSize)? {
+        let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
+        let items = viewModel.snapshot
+            .iosRingItems(relativeTo: viewModel.snapshot.timestamp)
+            .filter { viewModel.isRingItemVisible($0) }
+        let multiProvider = viewModel.enabledProviders.count > 1
+
+        let view = ZStack {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.068, green: 0.088, blue: 0.138).opacity(0.92),
+                            Color(red: 0.035, green: 0.047, blue: 0.078).opacity(0.96)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: palette.windowGradient,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: palette.windowBorder,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+
+            HStack(spacing: 6) {
+                ForEach(items.prefix(4)) { item in
+                    HStack(spacing: 4.5) {
+                        GlassCircularGauge(
+                            fraction: item.remainingFraction,
+                            size: 24,
+                            lineWidth: 2.8,
+                            showPercentageText: false,
+                            palette: palette
+                        )
+
+                        VStack(alignment: .leading, spacing: 0.5) {
+                            Text("\(item.remainingPercentage)%")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(palette.primaryText)
+
+                            HStack(spacing: 3) {
+                                if multiProvider {
+                                    Circle()
+                                        .fill(UsageWidgetLayout.accentColor(for: item.providerId))
+                                        .frame(width: 4, height: 4)
+                                }
+                                Text(shortPillLabel(item.title))
+                                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                                    .foregroundColor(palette.mutedText)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Image(systemName: "rectangle.expand.vertical")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(palette.secondaryText)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        Circle()
+                            .fill(palette.controlFill)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(palette.controlBorder, lineWidth: 0.6)
+                            )
+                    )
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
-        for subview in view.subviews {
-            hideVisualEffectViews(in: subview)
-        }
+        .frame(width: 356, height: 52)
+        .environment(\.colorScheme, palette.colorScheme)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        renderer.isOpaque = false
+        guard let cg = renderer.cgImage else { return nil }
+        return (cg, CGSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
     }
 
-    static func applyContentsScale(_ scale: CGFloat, to layer: CALayer) {
-        layer.contentsScale = scale
-        layer.sublayers?.forEach { applyContentsScale(scale, to: $0) }
+    static func shortPillLabel(_ raw: String) -> String {
+        switch raw {
+        case "Gemini 5h": return "Gem 5h"
+        case "Gemini Wk": return "Gem Wk"
+        case "Claude 5h": return "Cld 5h"
+        case "Claude Wk": return "Cld Wk"
+        case "Argon 4": return "Argon"
+        default: return raw
+        }
     }
 
     static func renderShowcase(
@@ -378,13 +493,14 @@ struct ShowcaseBannerRenderer {
 
         // Right Column: 1:1 SwiftUI Full Bento + Compact Pill
         let rightCenterX: CGFloat = 1440
-        let fullScale: CGFloat = 1.44
-        let fullW = fullLogicalSize.width * fullScale
-        let fullH = fullLogicalSize.height * fullScale
-
         let compactScale: CGFloat = 1.38
         let compactW = compactLogicalSize.width * compactScale
         let compactH = compactLogicalSize.height * compactScale
+
+        let maxFullH: CGFloat = 740
+        let fullScale = min(1.44, maxFullH / fullLogicalSize.height)
+        let fullW = fullLogicalSize.width * fullScale
+        let fullH = fullLogicalSize.height * fullScale
 
         let totalRightH = fullH + 26 + compactH + 34
         let topY = CGFloat(h) - (CGFloat(h) - totalRightH) / 2.0
