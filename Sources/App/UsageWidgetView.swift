@@ -185,7 +185,7 @@ enum UsageWidgetLayout {
 
         let tabsExtra: CGFloat = viewModel.enabledProviders.count > 1 ? 32 : 0
         let updateBannerExtra: CGFloat = viewModel.isUpdateBannerVisible ? 46 : 0
-        let smartSwitchExtra: CGFloat = viewModel.suggestedSwitchTarget != nil ? 44 : 0
+        let smartSwitchExtra: CGFloat = (viewModel.suggestedSwitchTarget != nil || viewModel.pendingRestartAction != nil) ? 44 : 0
         let analyticsExtra: CGFloat = viewModel.isAnalyticsDrawerOpen
             ? (viewModel.snapshot.tokenUsage.modelBreakdowns.isEmpty ? 186 : 254)
             : 0
@@ -487,6 +487,7 @@ struct QuotaBentoContentListView: View {
                     viewModel: viewModel,
                     palette: palette
                 )
+                .padding(.bottom, 2)
             }
 
             if allGroups.isEmpty && statusCards.isEmpty {
@@ -824,7 +825,7 @@ struct UsageWidgetView: View {
                     if viewModel.isUpdateBannerVisible {
                         UpdateBannerView(viewModel: viewModel)
                     }
-                    if viewModel.suggestedSwitchTarget != nil {
+                    if viewModel.suggestedSwitchTarget != nil || viewModel.pendingRestartAction != nil {
                         SmartSwitchBannerView(viewModel: viewModel, palette: palette)
                     }
                     if viewModel.enabledProviders.count > 1 {
@@ -883,19 +884,30 @@ struct UsageWidgetView: View {
                     Button {
                         viewModel.openSettings(tab: .accounts)
                     } label: {
-                        Text(acct.label)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(palette.secondaryText)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                Capsule()
-                                    .fill(palette.controlFill)
+                        HStack(spacing: 4) {
+                            AccountAvatarView(
+                                iconName: acct.iconName,
+                                iconColor: acct.iconColor,
+                                initials: acct.displayInitials,
+                                isActive: true,
+                                size: 13,
+                                palette: palette
                             )
+                            Text(acct.label)
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(palette.secondaryText)
+                                .lineLimit(1)
+                        }
+                        .padding(.leading, 3)
+                        .padding(.trailing, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule()
+                                .fill(palette.controlFill)
+                        )
                     }
                     .buttonStyle(.plain)
-                    .frame(maxWidth: 96, alignment: .leading)
+                    .frame(maxWidth: 108, alignment: .leading)
                     .help("Active Antigravity account: \(acct.email) · Click to manage accounts")
                 }
             }

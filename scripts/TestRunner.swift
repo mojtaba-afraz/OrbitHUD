@@ -131,7 +131,7 @@ struct TestRunner {
         assertEqual(agg.formattedWeeklyPool, "1.9/4")
         assertEqual(agg.formattedNextFiveHourReset(relativeTo: refNow), "2h 15m")
         assertEqual(agg.formattedNextWeeklyReset(relativeTo: refNow), "3d 5h")
-        assertEqual(agg.accounts.map(\.id), ["active", "refilled", "cooldown", "relogin"])
+        assertEqual(agg.accounts.map(\.id), ["refilled", "active", "cooldown", "relogin"])
         assertEqual(AggregatedAccountsUsage.formatAccountUnits(2.0), "2")
         assertEqual(AggregatedAccountsUsage.formatAccountUnits(2.25), "2.3")
         print("  ✓ AggregatedAccountsUsage multi-account pool tests passed")

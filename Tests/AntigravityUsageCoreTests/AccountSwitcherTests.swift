@@ -3,9 +3,27 @@ import XCTest
 @testable import AntigravityUsageCore
 #endif
 
+private final class InMemoryMasterKeyStore: VaultMasterKeyStoring {
+    var keyData: Data?
+    var denied: Bool = false
+
+    func readMasterKey() -> CredentialReadResult {
+        if denied { return .denied(errSecAuthFailed) }
+        guard let keyData else { return .notFound }
+        return .found(keyData)
+    }
+
+    func writeMasterKey(_ keyData: Data) -> Bool {
+        if denied { return false }
+        self.keyData = keyData
+        return true
+    }
+}
+
 private final class InMemoryMockCredentialStore: AntigravityCredentialStoring {
     var activeSession: Data?
     var activeDenied: Bool = false
+    var vaultDeniedIds: Set<String> = []
     var vaultSessions: [String: Data] = [:]
     var appStorageEmail: String?
 
@@ -21,8 +39,20 @@ private final class InMemoryMockCredentialStore: AntigravityCredentialStoring {
         return .success(())
     }
 
+    func clearActiveAntigravitySession() -> Bool {
+        activeSession = nil
+        return true
+    }
+
     func readVaultSession(profileId: String) -> Data? {
-        vaultSessions[profileId]
+        if vaultDeniedIds.contains(profileId) { return nil }
+        return vaultSessions[profileId]
+    }
+
+    func readVaultSessionResult(profileId: String) -> CredentialReadResult {
+        if vaultDeniedIds.contains(profileId) { return .denied(errSecAuthFailed) }
+        guard let data = vaultSessions[profileId], !data.isEmpty else { return .notFound }
+        return .found(data)
     }
 
     func writeVaultSession(_ data: Data, profileId: String) -> Bool {
@@ -95,6 +125,61 @@ final class AccountSwitcherTests: XCTestCase {
         let bob = LanguageServerQuotaFetcher.parseGetUserStatusJSON(explicitJSON)
         XCTAssertEqual(bob?.email, "bob@example.com")
         XCTAssertEqual(bob?.plan, "Enterprise Plus")
+
+        // Real Antigravity payload: `planStatus.planInfo` reports Pro even for free accounts,
+        // while `userTier` carries the real subscription tier.
+        let freeWithProPlanInfoJSON = Data("""
+        {
+          "userStatus": {
+            "email": "free@example.com",
+            "planStatus": {
+              "planInfo": {
+                "teamsTier": "TEAMS_TIER_PRO",
+                "planName": "Pro"
+              }
+            },
+            "userTier": {
+              "id": "free-tier",
+              "name": "Google AI"
+            }
+          }
+        }
+        """.utf8)
+        let freeUser = LanguageServerQuotaFetcher.parseGetUserStatusJSON(freeWithProPlanInfoJSON)
+        XCTAssertEqual(freeUser?.email, "free@example.com")
+        XCTAssertEqual(freeUser?.plan, "Free")
+
+        let ultraJSON = Data("""
+        {
+          "userStatus": {
+            "email": "ultra@example.com",
+            "planStatus": {
+              "planInfo": {
+                "teamsTier": "TEAMS_TIER_PRO",
+                "planName": "Pro"
+              }
+            },
+            "userTier": {
+              "id": "g1-ultra-tier",
+              "name": "Google AI Ultra"
+            }
+          }
+        }
+        """.utf8)
+        XCTAssertEqual(LanguageServerQuotaFetcher.parseGetUserStatusJSON(ultraJSON)?.plan, "Ultra")
+
+        let g1ProJSON = Data("""
+        {
+          "userStatus": {
+            "email": "pro@example.com",
+            "userTier": {
+              "id": "g1-pro-tier",
+              "name": "Google AI Pro"
+            }
+          }
+        }
+        """.utf8)
+        XCTAssertEqual(LanguageServerQuotaFetcher.parseGetUserStatusJSON(g1ProJSON)?.plan, "Pro")
     }
 
     func testVaultSnapshotAtomicSwitchAndCrossCheck() throws {
@@ -404,10 +489,269 @@ final class AccountSwitcherTests: XCTestCase {
         XCTAssertEqual(agg.formattedNextFiveHourReset(relativeTo: now), "2h 15m")
         XCTAssertEqual(agg.formattedNextWeeklyReset(relativeTo: now), "3d 5h")
 
-        // Deterministic sort: active first, then non-relogin by higher 5h%, then needsRelogin last
-        XCTAssertEqual(agg.accounts.map(\.id), ["active", "refilled", "cooldown", "relogin"])
+        // Worthwhileness sort: refilled (100% 5h, 60% wk) outranks partial active (40% 5h, 80% wk),
+        // followed by low-headroom (5%), with needsRelogin last.
+        XCTAssertEqual(agg.accounts.map(\.id), ["refilled", "active", "cooldown", "relogin"])
+        XCTAssertEqual(agg.accounts.first(where: \.isRecommended)?.id, "refilled")
 
         XCTAssertEqual(AggregatedAccountsUsage.formatAccountUnits(2.0), "2")
         XCTAssertEqual(AggregatedAccountsUsage.formatAccountUnits(2.25), "2.3")
+    }
+
+    func testVaultKeychainDenialDoesNotMarkNeedsReloginAndSupportsNestedOrOpaquePayloads() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = InMemoryMockCredentialStore()
+        let vault = AntigravityAccountVault(
+            credentialStore: store,
+            indexFileURL: dir.appendingPathComponent("accounts.json")
+        )
+
+        // Nested JSON payload should parse both email and token
+        let nestedCred = Data(#"{"oauth":{"access_token":"nested_tok_1"},"account":{"email":"nested@example.com"}}"#.utf8)
+        let parsedNested = AntigravitySessionPayload.parse(nestedCred)
+        XCTAssertEqual(parsedNested?.email, "nested@example.com")
+        XCTAssertEqual(parsedNested?.hasToken, true)
+
+        // Opaque non-JSON payload should be accepted as a valid session
+        let opaqueCred = Data("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.opaque_session".utf8)
+        let parsedOpaque = AntigravitySessionPayload.parse(opaqueCred)
+        XCTAssertEqual(parsedOpaque?.hasToken, true)
+
+        // Empty JSON or empty token should still be rejected
+        XCTAssertEqual(AntigravitySessionPayload.parse(Data("{}".utf8))?.hasToken, false)
+        XCTAssertEqual(AntigravitySessionPayload.parse(Data(#"{"token":""}"#.utf8))?.hasToken, false)
+        XCTAssertNil(AntigravitySessionPayload.parse(Data()))
+
+        store.activeSession = nestedCred
+        let p1 = try vault.snapshotCurrentAccount(
+            userStatus: AntigravityUserStatus(email: "nested@example.com", plan: "Pro")
+        )
+        store.activeSession = opaqueCred
+        let p2 = try vault.snapshotCurrentAccount(
+            userStatus: AntigravityUserStatus(email: "opaque@example.com", plan: "Pro")
+        )
+        XCTAssertTrue(p2.isActive)
+
+        // Simulate macOS Keychain ACL denial (e.g. after ad-hoc rebuild) when reading p1
+        store.vaultDeniedIds.insert(p1.id)
+        XCTAssertThrowsError(try vault.performAtomicCredentialSwitch(to: p1.id)) { err in
+            XCTAssertEqual(err as? AntigravityAccountError, .keychainDenied(errSecAuthFailed))
+        }
+        // Crucially, p1 must NOT be marked needsRelogin on Keychain denial
+        let afterDenial = vault.listProfiles().first { $0.id == p1.id }
+        XCTAssertEqual(afterDenial?.needsRelogin, false)
+
+        // Once Keychain access is granted again, switching succeeds cleanly
+        store.vaultDeniedIds.remove(p1.id)
+        let switched = try vault.performAtomicCredentialSwitch(to: p1.id)
+        XCTAssertFalse(switched.alreadyActive)
+        XCTAssertEqual(switched.profile.email, "nested@example.com")
+        XCTAssertEqual(store.activeSession, nestedCred)
+
+        // Syncing an existing inactive profile (p2) must mark p2 active and p1 inactive
+        let syncBack = vault.syncActiveSessionDetailed(
+            userStatus: AntigravityUserStatus(email: "opaque@example.com", plan: "Pro"),
+            quotaGroups: [],
+            syncCredentialFromOS: false
+        )
+        XCTAssertEqual(syncBack.profiles.filter(\.isActive).map(\.id), [p2.id])
+
+        // Local clear removes active session without touching vault backups
+        XCTAssertTrue(vault.clearActiveLocalSession())
+        XCTAssertNil(store.activeSession)
+        XCTAssertEqual(store.vaultSessions[p1.id], nestedCred)
+        XCTAssertEqual(store.vaultSessions[p2.id], opaqueCred)
+
+        // Re-applying vaulted session after Antigravity quits restores p1 cleanly
+        let reapplied = try vault.reapplyVaultSessionToActive(profileId: p1.id)
+        XCTAssertEqual(reapplied.id, p1.id)
+        XCTAssertTrue(reapplied.isActive)
+        XCTAssertEqual(store.activeSession, nestedCred)
+        XCTAssertEqual(store.appStorageEmail, "nested@example.com")
+    }
+
+    func testGoKeyringBase64PayloadAgyAppStorageAndEncryptedVaultStore() throws {
+        // 1. go-keyring-base64 parsing (real Antigravity Keychain format)
+        let validInner = Data(#"{"token":"ya29.test_token","auth_method":"oauth","writer_id":"123"}"#.utf8)
+        let validGoKeyring = Data(("go-keyring-base64:" + validInner.base64EncodedString()).utf8)
+        let parsedValid = AntigravitySessionPayload.parse(validGoKeyring)
+        XCTAssertEqual(parsedValid?.hasToken, true)
+        XCTAssertNil(parsedValid?.email)
+
+        let emptyInner = Data(#"{"token":"","auth_method":"oauth"}"#.utf8)
+        let emptyGoKeyring = Data(("go-keyring-base64:" + emptyInner.base64EncodedString()).utf8)
+        XCTAssertEqual(AntigravitySessionPayload.parse(emptyGoKeyring)?.hasToken, false)
+        XCTAssertNil(AntigravitySessionPayload.parse(Data("go-keyring-base64:!!!not_base64!!!".utf8)))
+
+        // 2. security CLI hex output decoder & interactive stdin command builder
+        let hexEncoded = validGoKeyring.map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(
+            MacOSAntigravityCredentialStore.decodeSecurityPasswordOutput(Data((hexEncoded + "\n").utf8)),
+            validGoKeyring
+        )
+        XCTAssertEqual(
+            MacOSAntigravityCredentialStore.decodeSecurityPasswordOutput(validGoKeyring + Data("\n".utf8)),
+            validGoKeyring
+        )
+        let interactiveCmd = MacOSAntigravityCredentialStore.buildSecurityInteractiveAddCommand(
+            service: "gemini",
+            account: "antigravity",
+            data: validGoKeyring
+        )
+        XCTAssertTrue(interactiveCmd.hasPrefix("add-generic-password -U -s \"gemini\" -a \"antigravity\" -X \(hexEncoded)"))
+
+        // 3. app_storage.json supports agy.onboarding.lastLoginUsername & legacy jetski key
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appStorageURL = dir.appendingPathComponent("app_storage.json")
+        try Data(#"{"agy.onboarding.lastLoginUsername":"first@example.com","other":"keep"}"#.utf8)
+            .write(to: appStorageURL)
+        XCTAssertEqual(MacOSAntigravityCredentialStore.readEmailFromAppStorage(at: appStorageURL), "first@example.com")
+        XCTAssertTrue(MacOSAntigravityCredentialStore.writeEmailToAppStorage("second@example.com", at: appStorageURL))
+        XCTAssertEqual(MacOSAntigravityCredentialStore.readEmailFromAppStorage(at: appStorageURL), "second@example.com")
+
+        // 4. EncryptedVaultFileStore AES-GCM round-trip + denial safety (never clobbers existing vault)
+        let keyStore = InMemoryMasterKeyStore()
+        let vaultFileURL = dir.appendingPathComponent("antigravity_vault.enc")
+        let encryptedStore = EncryptedVaultFileStore(fileURL: vaultFileURL, masterKeyStore: keyStore)
+
+        XCTAssertTrue(encryptedStore.writeSession(validGoKeyring, profileId: "acc_1"))
+        XCTAssertNotNil(keyStore.keyData)
+        XCTAssertEqual(encryptedStore.readSessionResult(profileId: "acc_1"), .found(validGoKeyring))
+
+        // Verify disk file is encrypted (plaintext bytes must not appear on disk)
+        let rawDisk = try Data(contentsOf: vaultFileURL)
+        XCTAssertNil(rawDisk.range(of: Data("ya29.test_token".utf8)))
+
+        // Fresh EncryptedVaultFileStore instance with master key denied must fail safely without overwriting
+        let coldStore = EncryptedVaultFileStore(fileURL: vaultFileURL, masterKeyStore: keyStore)
+        keyStore.denied = true
+        XCTAssertEqual(coldStore.readSessionResult(profileId: "acc_1"), .denied(errSecAuthFailed))
+        XCTAssertFalse(coldStore.writeSession(Data("other".utf8), profileId: "acc_2"))
+
+        // Once master key access is restored, acc_1 is still intact and acc_2 can be added
+        keyStore.denied = false
+        XCTAssertEqual(coldStore.readSessionResult(profileId: "acc_1"), .found(validGoKeyring))
+        XCTAssertTrue(coldStore.writeSession(Data("tok_2".utf8), profileId: "acc_2"))
+        XCTAssertEqual(coldStore.readSessionResult(profileId: "acc_2"), .found(Data("tok_2".utf8)))
+        coldStore.deleteSession(profileId: "acc_1")
+        XCTAssertEqual(coldStore.readSessionResult(profileId: "acc_1"), .notFound)
+        XCTAssertEqual(coldStore.readSessionResult(profileId: "acc_2"), .found(Data("tok_2".utf8)))
+    }
+
+    func testAccountAppearancePersistenceAndWorthwhilenessSorting() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = InMemoryMockCredentialStore()
+        let indexURL = dir.appendingPathComponent("accounts.json")
+        let vault = AntigravityAccountVault(credentialStore: store, indexFileURL: indexURL)
+
+        store.activeSession = Data(#"{"token":"tok_1"}"#.utf8)
+        let p1 = try vault.snapshotCurrentAccount(
+            userStatus: AntigravityUserStatus(email: "work@example.com", plan: "Pro")
+        )
+
+        // Custom icon, color, and label persist and survive subsequent quota syncs
+        let updated = vault.updateProfileAppearance(
+            id: p1.id,
+            label: "Primary Work",
+            iconName: AccountIconPreset.briefcase.rawValue,
+            iconColor: AccountColorPreset.cyan.rawValue
+        )
+        XCTAssertEqual(updated?.label, "Primary Work")
+        XCTAssertEqual(updated?.iconName, AccountIconPreset.briefcase.rawValue)
+        XCTAssertEqual(updated?.iconColor, AccountColorPreset.cyan.rawValue)
+
+        let synced = vault.syncActiveSessionDetailed(
+            userStatus: AntigravityUserStatus(email: "work@example.com", plan: "Pro"),
+            quotaGroups: [],
+            syncCredentialFromOS: false
+        )
+        XCTAssertEqual(synced.profiles.first?.label, "Primary Work")
+        XCTAssertEqual(synced.profiles.first?.iconName, AccountIconPreset.briefcase.rawValue)
+        XCTAssertEqual(synced.profiles.first?.iconColor, AccountColorPreset.cyan.rawValue)
+
+        // Legacy JSON without iconName/iconColor decodes cleanly
+        let legacyJSON = Data("""
+        [{"id":"legacy_1","providerId":"antigravity","label":"Legacy","email":"legacy@example.com","name":"","plan":"Free","profilePictureUrl":"","isActive":false,"fiveHourFraction":1.0,"weeklyFraction":1.0,"needsRelogin":false,"addedAt":"2026-12-08T10:00:00Z"}]
+        """.utf8)
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        let decodedLegacy = try dec.decode([AntigravityAccountProfile].self, from: legacyJSON)
+        XCTAssertNil(decodedLegacy.first?.iconName)
+        XCTAssertNil(decodedLegacy.first?.iconColor)
+
+        // Worthwhileness sort scenarios
+        let now = Date()
+        let untouched = AntigravityAccountProfile(
+            id: "untouched",
+            label: "Untouched",
+            email: "u@example.com",
+            isActive: false,
+            fiveHourFraction: 1.0,
+            weeklyFraction: 1.0
+        )
+        let expiringWeekly = AntigravityAccountProfile(
+            id: "expiring",
+            label: "Expiring Soon",
+            email: "e@example.com",
+            isActive: false,
+            fiveHourFraction: 1.0,
+            fiveHourResetTime: now.addingTimeInterval(4 * 3600),
+            weeklyFraction: 0.65,
+            weeklyResetTime: now.addingTimeInterval(14 * 3600)
+        )
+        let bottlenecked = AntigravityAccountProfile(
+            id: "bottleneck",
+            label: "Bottleneck",
+            email: "b@example.com",
+            isActive: false,
+            fiveHourFraction: 1.0,
+            fiveHourResetTime: now.addingTimeInterval(4 * 3600),
+            weeklyFraction: 0.12,
+            weeklyResetTime: now.addingTimeInterval(5 * 86400)
+        )
+        let depletedActiveSoon = AntigravityAccountProfile(
+            id: "depleted_soon",
+            label: "Depleted Soon",
+            email: "ds@example.com",
+            isActive: true,
+            fiveHourFraction: 0.0,
+            fiveHourResetTime: now.addingTimeInterval(45 * 60),
+            weeklyFraction: 0.80,
+            weeklyResetTime: now.addingTimeInterval(4 * 86400)
+        )
+        let depletedLater = AntigravityAccountProfile(
+            id: "depleted_later",
+            label: "Depleted Later",
+            email: "dl@example.com",
+            isActive: false,
+            fiveHourFraction: 0.0,
+            fiveHourResetTime: now.addingTimeInterval(3 * 3600),
+            weeklyFraction: 0.90,
+            weeklyResetTime: now.addingTimeInterval(4 * 86400)
+        )
+        let relogin = AntigravityAccountProfile(
+            id: "relogin",
+            label: "Relogin",
+            email: "r@example.com",
+            isActive: false,
+            fiveHourFraction: 1.0,
+            weeklyFraction: 1.0,
+            needsRelogin: true
+        )
+
+        let sorted = AntigravityAccountVault.sortProfilesByWorthwhileness(
+            [relogin, depletedLater, bottlenecked, depletedActiveSoon, untouched, expiringWeekly],
+            now: now
+        )
+        XCTAssertEqual(
+            sorted.map(\.id),
+            ["expiring", "untouched", "bottleneck", "depleted_soon", "depleted_later", "relogin"]
+        )
     }
 }

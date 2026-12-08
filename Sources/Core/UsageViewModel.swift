@@ -238,6 +238,14 @@ public final class UsageViewModel: ObservableObject {
     }
     @Published public private(set) var isSwitchingAccount: Bool = false
     @Published public private(set) var isAwaitingNewAccountLogin: Bool = false
+    @Published public private(set) var isRestartingAntigravity: Bool = false
+    @Published public private(set) var pendingRestartAction: PendingAntigravityRestartAction? = nil {
+        didSet {
+            if (oldValue == nil) != (pendingRestartAction == nil) {
+                onWindowConfigChanged?()
+            }
+        }
+    }
     @Published public var accountSwitcherNotice: String? = nil
     @Published public var accountSwitcherError: String? = nil
     @Published public var suggestedSwitchTarget: AntigravityAccountProfile? = nil {
@@ -250,6 +258,16 @@ public final class UsageViewModel: ObservableObject {
 
     public var activeAccountProfile: AntigravityAccountProfile? {
         savedAccounts.first(where: \.isActive)
+    }
+
+    public func sortedSavedAccounts(relativeTo now: Date = Date()) -> [AntigravityAccountProfile] {
+        AntigravityAccountVault.sortProfilesByWorthwhileness(savedAccounts, now: now)
+    }
+
+    public func bestAccountId(relativeTo now: Date = Date()) -> String? {
+        sortedSavedAccounts(relativeTo: now)
+            .first(where: { $0.usabilityTier(now: now) == 0 })?
+            .id
     }
 
     public var shouldShowAccountHeaderBadge: Bool {
@@ -272,7 +290,7 @@ public final class UsageViewModel: ObservableObject {
         guard shouldShowAggregatedAccountsCard else { return 0 }
         let count = savedAccounts.count
         let expandedExtra: CGFloat = isAccountPoolExpanded
-            ? (9 + CGFloat(count) * 62 + CGFloat(max(count - 1, 0)) * 7)
+            ? (18 + CGFloat(count) * 52 + CGFloat(max(count - 1, 0)) * 6)
             : 0
         return 104 + expandedExtra + (includeSpacing ? 9 : 0)
     }
@@ -1103,7 +1121,11 @@ public final class UsageViewModel: ObservableObject {
                     state: .authRequired,
                     message: message
                 )
-                if accountSwitcherEnabled && !isAwaitingNewAccountLogin {
+                if accountSwitcherEnabled
+                    && !isAwaitingNewAccountLogin
+                    && !isSwitchingAccount
+                    && !isRestartingAntigravity
+                    && pendingRestartAction == nil {
                     accountVault.markActiveNeedsRelogin()
                     savedAccounts = accountVault.listProfiles()
                 }
@@ -1246,6 +1268,7 @@ public final class UsageViewModel: ObservableObject {
     public func clearAccountBannerMessages() {
         accountSwitcherNotice = nil
         accountSwitcherError = nil
+        pendingRestartAction = nil
     }
 
     public func dismissSuggestedSwitch() {
@@ -1285,6 +1308,22 @@ public final class UsageViewModel: ObservableObject {
 
     public func renameAccount(id: String, label: String) {
         if accountVault.renameProfile(id: id, newLabel: label) != nil {
+            savedAccounts = accountVault.listProfiles()
+        }
+    }
+
+    public func updateAccountAppearance(
+        id: String,
+        label: String?,
+        iconName: String?,
+        iconColor: String?
+    ) {
+        if accountVault.updateProfileAppearance(
+            id: id,
+            label: label,
+            iconName: iconName,
+            iconColor: iconColor
+        ) != nil {
             savedAccounts = accountVault.listProfiles()
         }
     }
@@ -1354,14 +1393,25 @@ public final class UsageViewModel: ObservableObject {
                 let delayNs: UInt64 = attempt == 0 ? 500_000_000 : 900_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
                 await refreshNow(forceExternal: false)
-                if providerStatuses[.antigravity]?.state == .connected {
+                if providerStatuses[.antigravity]?.state == .connected,
+                   let liveEmail = activeAccountStatus?.email,
+                   liveEmail.caseInsensitiveCompare(result.profile.email) == .orderedSame {
                     break
                 }
             }
 
-            accountSwitcherNotice = reloadedViaCDP
-                ? "Switched to \(result.profile.label)"
-                : "Switched to \(result.profile.label). Reload Antigravity if its UI still shows the previous account."
+            let liveEmail = activeAccountStatus?.email ?? ""
+            let lsAdoptedTarget = !liveEmail.isEmpty
+                && liveEmail.caseInsensitiveCompare(result.profile.email) == .orderedSame
+
+            if lsAdoptedTarget {
+                pendingRestartAction = nil
+                accountSwitcherNotice = "Switched to \(result.profile.label)"
+            } else {
+                pendingRestartAction = .switchToProfile(id: result.profile.id, label: result.profile.label)
+                let runningHint = liveEmail.isEmpty ? "the previous session" : liveEmail
+                accountSwitcherError = "Credentials staged for \(result.profile.label), but Antigravity is still running as \(runningHint). Click \"Restart Antigravity\" to apply cleanly."
+            }
             return .switched(profile: result.profile, reloadedViaCDP: reloadedViaCDP)
         } catch {
             savedAccounts = accountVault.listProfiles()
@@ -1371,9 +1421,10 @@ public final class UsageViewModel: ObservableObject {
     }
 
     public func beginAddAccountFlow() async {
-        guard !isSwitchingAccount else { return }
+        guard !isSwitchingAccount, !isRestartingAntigravity else { return }
         accountSwitcherError = nil
         accountSwitcherNotice = nil
+        pendingRestartAction = nil
         accountCredentialStore.clearKeychainDenial()
 
         let userStatus = await quotaFetcher.fetchUserStatus()
@@ -1386,25 +1437,81 @@ public final class UsageViewModel: ObservableObject {
             )
             savedAccounts = accountVault.listProfiles()
         } catch {
-            accountSwitcherError = "Could not back up current account before logout: \(error.localizedDescription)"
+            accountSwitcherError = "Could not back up current account before switching: \(error.localizedDescription)"
             return
         }
 
-        let loggedOut = await quotaFetcher.requestAuthLogout()
-        _ = await AntigravityCDPReloader.reloadActiveAntigravityWindow()
+        // IMPORTANT: Do NOT call server-side AuthLogout here, as that revokes the backed-up
+        // account's OAuth refresh token on Google's servers! Clear ONLY the local Keychain entry
+        // and let Antigravity restart cleanly into the Sign-In screen.
+        _ = accountVault.clearActiveLocalSession()
         pendingNewAccountRetryWorkItem?.cancel()
         pendingNewAccountRetryCount = 0
         isAwaitingNewAccountLogin = true
+        pendingRestartAction = .addNewAccount
         updateAdaptivePollingInterval()
-        accountSwitcherNotice = loggedOut
-            ? "Signed out of Antigravity. Sign in with your next Google account — OrbitHUD will save it automatically."
-            : "Current account backed up. Sign out and sign in with your next account inside Antigravity — OrbitHUD will save it automatically."
+        accountSwitcherNotice = "Current account backed up safely. Click \"Restart Antigravity\" to sign in with your next account (avoid clicking Sign Out inside Antigravity so your saved session stays valid)."
+    }
+
+    public func restartAntigravityToApplyPendingAction() async {
+        guard !isRestartingAntigravity, let action = pendingRestartAction else { return }
+        isRestartingAntigravity = true
+        accountSwitcherError = nil
+        accountCredentialStore.clearKeychainDenial()
+
+        defer {
+            isRestartingAntigravity = false
+        }
+
+        let vault = accountVault
+        let result = await AntigravityAppLifecycle.restartAntigravityApp {
+            switch action {
+            case .switchToProfile(let profileId, _):
+                _ = try vault.reapplyVaultSessionToActive(profileId: profileId)
+            case .addNewAccount:
+                _ = vault.clearActiveLocalSession()
+            }
+        }
+
+        LanguageServerQuotaFetcher.clearCachedConnection()
+
+        switch result {
+        case .restarted:
+            pendingRestartAction = nil
+            savedAccounts = accountVault.listProfiles()
+            switch action {
+            case .switchToProfile(_, let label):
+                accountSwitcherNotice = "Restarted Antigravity for \(label). Syncing live quota..."
+                for attempt in 0..<6 {
+                    let delayNs: UInt64 = attempt == 0 ? 1_200_000_000 : 1_000_000_000
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    await refreshNow(forceExternal: false)
+                    if providerStatuses[.antigravity]?.state == .connected {
+                        break
+                    }
+                }
+                accountSwitcherNotice = "Switched to \(label)"
+            case .addNewAccount:
+                accountSwitcherNotice = "Antigravity restarted. Sign in with your next Google account — OrbitHUD will save it automatically."
+                await refreshNow(forceExternal: false)
+            }
+        case .userCancelledOrTimedOut:
+            accountSwitcherError = "Antigravity did not quit in time. Save any open dialogs in Antigravity and click \"Restart Antigravity\" again."
+        case .appNotFound:
+            pendingRestartAction = nil
+            accountSwitcherNotice = "Credentials applied. Reopen Antigravity manually to complete the switch."
+        case .failed(let detail):
+            accountSwitcherError = "Could not restart Antigravity: \(detail)"
+        }
     }
 
     public func cancelAddAccountFlow() {
         pendingNewAccountRetryWorkItem?.cancel()
         pendingNewAccountRetryCount = 0
         isAwaitingNewAccountLogin = false
+        if case .addNewAccount = pendingRestartAction {
+            pendingRestartAction = nil
+        }
         accountSwitcherNotice = nil
         updateAdaptivePollingInterval()
     }
@@ -1470,6 +1577,9 @@ public final class UsageViewModel: ObservableObject {
                 pendingNewAccountRetryWorkItem?.cancel()
                 pendingNewAccountRetryCount = 0
                 isAwaitingNewAccountLogin = false
+                if case .addNewAccount = pendingRestartAction {
+                    pendingRestartAction = nil
+                }
                 accountSwitcherError = nil
                 accountSwitcherNotice = "Detected & saved new account: \(newEmail)"
                 updateAdaptivePollingInterval()
@@ -1486,13 +1596,24 @@ public final class UsageViewModel: ObservableObject {
             accountSwitcherNotice = "Detected & saved account: \(newEmail)"
         }
 
+        if case .switchToProfile(let stagedId, let stagedLabel) = pendingRestartAction,
+           let newEmail, !newEmail.isEmpty,
+           let stagedProfile = savedAccounts.first(where: { $0.id == stagedId }),
+           stagedProfile.email.caseInsensitiveCompare(newEmail) == .orderedSame {
+            pendingRestartAction = nil
+            accountSwitcherError = nil
+            accountSwitcherNotice = "Switched to \(stagedLabel)"
+        }
+
         evaluateSmartAccountSwitch(now: now)
     }
 
     private func evaluateSmartAccountSwitch(now: Date) {
         guard accountSwitchMode != .off,
               !isSwitchingAccount,
+              !isRestartingAntigravity,
               !isAwaitingNewAccountLogin,
+              pendingRestartAction == nil,
               let active = activeAccountProfile else {
             suggestedSwitchTarget = nil
             return

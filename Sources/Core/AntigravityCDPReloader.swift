@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Ephemeral 1-shot Chrome DevTools Protocol (CDP) reloader for Antigravity Desktop.
 /// Connects ONLY during an account switch or logout, sends `Page.reload`, and disconnects immediately.
@@ -81,5 +84,93 @@ public enum AntigravityCDPReloader {
         } catch {
             return false
         }
+    }
+}
+
+public enum AntigravityRestartResult: Equatable, Sendable {
+    case restarted
+    case userCancelledOrTimedOut
+    case appNotFound
+    case failed(String)
+}
+
+/// Graceful macOS app lifecycle helper for Antigravity Desktop.
+/// Uses standard `NSRunningApplication.terminate()` (same as Cmd+Q — never `kill -9`)
+/// and runs a callback strictly *after* Antigravity exits and *before* relaunch so no
+/// shutdown flush from the outgoing process can clobber Keychain credentials.
+public enum AntigravityAppLifecycle {
+    public static func restartAntigravityApp(
+        timeoutSeconds: Double = 8.0,
+        betweenQuitAndRelaunch: @escaping @Sendable () throws -> Void
+    ) async -> AntigravityRestartResult {
+        #if canImport(AppKit)
+        let myPid = ProcessInfo.processInfo.processIdentifier
+        let myBundleId = (Bundle.main.bundleIdentifier ?? "com.orbithud.antigravity").lowercased()
+
+        let runningTargets = NSWorkspace.shared.runningApplications.filter { app in
+            guard app.processIdentifier != myPid else { return false }
+            let bid = (app.bundleIdentifier ?? "").lowercased()
+            if bid == myBundleId || bid.contains("orbithud") { return false }
+            let name = (app.localizedName ?? "").lowercased()
+            let bundleFile = (app.bundleURL?.lastPathComponent ?? "").lowercased()
+            return name == "antigravity"
+                || bundleFile == "antigravity.app"
+                || (bid.contains("antigravity") && !bid.contains("usage") && !bid.contains("widget"))
+        }
+
+        let appURL: URL? = runningTargets.compactMap(\.bundleURL).first ?? {
+            let candidates = [
+                URL(fileURLWithPath: "/Applications/Antigravity.app"),
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Antigravity.app")
+            ]
+            return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+        }()
+
+        // 1. Gracefully ask running Antigravity instances to quit (same as Cmd+Q)
+        if !runningTargets.isEmpty {
+            await MainActor.run {
+                for app in runningTargets {
+                    _ = app.terminate()
+                }
+            }
+
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            while Date() < deadline {
+                let allExited = runningTargets.allSatisfy(\.isTerminated)
+                if allExited { break }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+
+            if !runningTargets.allSatisfy(\.isTerminated) {
+                return .userCancelledOrTimedOut
+            }
+            // Brief settle time for child helper/language-server processes to finish exiting
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+
+        // 2. Apply Keychain / app_storage mutation strictly while Antigravity is stopped
+        do {
+            try betweenQuitAndRelaunch()
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+
+        // 3. Relaunch Antigravity Desktop
+        guard let appURL else {
+            return .appNotFound
+        }
+
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: appURL, configuration: config)
+            return .restarted
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        #else
+        return .failed("App restart is only supported on macOS.")
+        #endif
     }
 }

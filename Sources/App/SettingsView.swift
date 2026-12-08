@@ -839,30 +839,46 @@ private struct AccountsSettingsTab: View {
 
                 if let err = viewModel.accountSwitcherError {
                     SettingsSectionCard(title: "Account Switcher Notice", palette: palette) {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(palette.semanticWarning)
-                            Text(err)
-                                .font(.system(size: 11, design: .rounded))
-                                .foregroundColor(palette.primaryText)
-                            Spacer()
-                            Button("Dismiss") { viewModel.clearAccountBannerMessages() }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(palette.semanticWarning)
+                                Text(err)
+                                    .font(.system(size: 11, design: .rounded))
+                                    .foregroundColor(palette.primaryText)
+                                Spacer()
+                                Button("Dismiss") { viewModel.clearAccountBannerMessages() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                            }
+                            if viewModel.pendingRestartAction != nil {
+                                HStack {
+                                    Spacer()
+                                    RestartAntigravityButtonView(viewModel: viewModel, palette: palette)
+                                }
+                            }
                         }
                     }
                 } else if let notice = viewModel.accountSwitcherNotice {
                     SettingsSectionCard(title: "Account Switcher", palette: palette) {
-                        HStack {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(palette.semanticHealthy)
-                            Text(notice)
-                                .font(.system(size: 11, design: .rounded))
-                                .foregroundColor(palette.primaryText)
-                            Spacer()
-                            Button("Dismiss") { viewModel.clearAccountBannerMessages() }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(palette.semanticHealthy)
+                                Text(notice)
+                                    .font(.system(size: 11, design: .rounded))
+                                    .foregroundColor(palette.primaryText)
+                                Spacer()
+                                Button("Dismiss") { viewModel.clearAccountBannerMessages() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                            }
+                            if viewModel.pendingRestartAction != nil {
+                                HStack {
+                                    Spacer()
+                                    RestartAntigravityButtonView(viewModel: viewModel, palette: palette)
+                                }
+                            }
                         }
                     }
                 }
@@ -907,9 +923,13 @@ private struct AccountsSettingsTab: View {
                             .foregroundColor(palette.mutedText)
                             .padding(.top, 4)
                     } else {
-                        ForEach(viewModel.savedAccounts) { profile in
+                        let now = Date()
+                        let ordered = viewModel.sortedSavedAccounts(relativeTo: now)
+                        let bestId = viewModel.bestAccountId(relativeTo: now)
+                        ForEach(ordered) { profile in
                             AccountProfileCardView(
                                 profile: profile,
+                                isBestRecommended: profile.id == bestId,
                                 viewModel: viewModel,
                                 palette: palette,
                                 compact: false

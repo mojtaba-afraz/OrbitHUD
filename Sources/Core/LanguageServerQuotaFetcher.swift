@@ -406,14 +406,57 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
         let name = (u["name"] as? String) ?? ""
         let avatar = (u["profilePictureUrl"] as? String) ?? (u["profile_picture_url"] as? String) ?? ""
 
+        let userTier = u["userTier"] as? [String: Any]
+        let userTierId = ((userTier?["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let userTierName = ((userTier?["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let userTierNameLower = userTierName.lowercased()
+
+        let resolvedFromUserTier: String? = {
+            guard !userTierId.isEmpty || !userTierName.isEmpty else { return nil }
+            if userTierId.contains("ultra") || userTierNameLower.contains("ultra") {
+                return "Ultra"
+            }
+            if userTierId.contains("pro") || userTierNameLower.contains("pro") {
+                return "Pro"
+            }
+            if userTierId.contains("plus") || userTierNameLower.contains("plus") {
+                return "Plus"
+            }
+            if userTierId.contains("enterprise") || userTierNameLower.contains("enterprise") {
+                return "Enterprise"
+            }
+            if userTierId.contains("team") || userTierNameLower.contains("team") {
+                return "Teams"
+            }
+            if userTierId.contains("free")
+                || userTierId.contains("standard")
+                || userTierId.contains("basic")
+                || userTierNameLower.contains("free")
+                || userTierNameLower.contains("standard")
+                || userTierNameLower == "google ai"
+                || userTierNameLower == "individual" {
+                return "Free"
+            }
+            return userTierName.isEmpty ? nil : userTierName
+        }()
+
         let planStatus = u["planStatus"] as? [String: Any]
         let planInfo = planStatus?["planInfo"] as? [String: Any]
         let explicitPlan = (planInfo?["planName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tier = ((planInfo?["teamsTier"] as? String) ?? "").uppercased()
 
         let resolvedPlan: String = {
+            // Google Antigravity populates `userTier` with the actual Google AI subscription
+            // (e.g. `free-tier`, `g1-pro-tier`, `g1-ultra-tier`), while `planStatus.planInfo`
+            // often reports `TEAMS_TIER_PRO` / `Pro` even on free individual accounts.
+            if let resolvedFromUserTier {
+                return resolvedFromUserTier
+            }
             if !explicitPlan.isEmpty {
                 return explicitPlan
+            }
+            if tier.contains("ULTRA") {
+                return "Ultra"
             }
             if tier.contains("PRO") || tier.contains("PLUS") {
                 return "Pro"

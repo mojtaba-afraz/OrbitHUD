@@ -171,6 +171,113 @@
     .pill.healthy { background: rgba(61, 219, 148, 0.16); color: var(--healthy); }
     .pill.warn { background: rgba(250, 184, 56, 0.18); color: var(--warn); }
     .pill.cyan { background: rgba(56, 189, 248, 0.18); color: var(--cyan); }
+    .pill.ultra { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; }
+    [data-theme="frost"] .pill.ultra { color: #6d28d9; }
+    .pill.crit { background: rgba(255, 82, 82, 0.18); color: #ff6b6b; }
+    .acct-avatar-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1.2px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 120ms ease;
+    }
+    .acct-avatar-btn:hover { transform: scale(1.06); }
+    .icon-edit-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 11px;
+    }
+    .icon-edit-btn:hover {
+      background: var(--control);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .appearance-drawer {
+      background: var(--control);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .appearance-label {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .color-swatches {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .color-swatch-btn {
+      height: 24px;
+      min-width: 24px;
+      padding: 0 7px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border);
+      background: var(--card);
+      color: var(--text-sec);
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .color-swatch-btn.dot {
+      width: 24px;
+      padding: 0;
+    }
+    .color-swatch-btn.selected {
+      border-color: var(--text);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+      color: var(--text);
+    }
+    .icon-grid {
+      display: grid;
+      grid-template-columns: repeat(9, 1fr);
+      gap: 5px;
+    }
+    .icon-tile-btn {
+      height: 30px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text-sec);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .icon-tile-btn:hover {
+      background: var(--control-active);
+      color: var(--text);
+    }
+    .icon-tile-btn.selected {
+      border-color: var(--cyan);
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--text);
+    }
     .key-drawer {
       display: flex;
       gap: 6px;
@@ -210,9 +317,101 @@
     let snapshot = null;
     let activeTab = "general";
     let expandedKeyProvider = null;
-    let renamingAccountId = null;
+    let editingAccountId = null;
+    let draftAppearance = { label: "", iconName: null, iconColor: null };
     let confirmingSwitchAccountId = null;
     let confirmingDeleteAccountId = null;
+
+    const DEFAULT_ICON_PRESETS = [
+      { id: "person", label: "Personal" },
+      { id: "briefcase", label: "Work" },
+      { id: "building", label: "Company" },
+      { id: "graduationcap", label: "Study" },
+      { id: "laptop", label: "Dev" },
+      { id: "terminal", label: "CLI" },
+      { id: "cpu", label: "Compute" },
+      { id: "sparkles", label: "AI" },
+      { id: "bolt", label: "Fast" },
+      { id: "flame", label: "Heavy" },
+      { id: "rocket", label: "Launch" },
+      { id: "star", label: "Primary" },
+      { id: "crown", label: "VIP" },
+      { id: "shield", label: "Backup" },
+      { id: "globe", label: "Cloud" },
+      { id: "gamecontroller", label: "Side" },
+    ];
+
+    const DEFAULT_COLOR_PRESETS = [
+      { id: "emerald", label: "Emerald", hex: "#3DDB94" },
+      { id: "cyan", label: "Cyan", hex: "#38BDF8" },
+      { id: "indigo", label: "Indigo", hex: "#818CF8" },
+      { id: "amber", label: "Amber", hex: "#FAB838" },
+      { id: "rose", label: "Rose", hex: "#FB7185" },
+      { id: "slate", label: "Slate", hex: "#94A3B8" },
+    ];
+
+    const COLOR_HEX_MAP = {
+      emerald: "#3DDB94",
+      cyan: "#38BDF8",
+      indigo: "#818CF8",
+      amber: "#FAB838",
+      rose: "#FB7185",
+      slate: "#94A3B8",
+    };
+
+    function resolveAcctAccent(iconColor, status = "ready", isActive = false) {
+      if (iconColor && COLOR_HEX_MAP[iconColor]) return COLOR_HEX_MAP[iconColor];
+      if (status === "needs_relogin") return "#FF5252";
+      if (isActive || status === "active") return "#3DDB94";
+      if (status === "cooldown") return "#FAB838";
+      return "#38BDF8";
+    }
+
+    function renderPresetIconSvg(iconName, size = 14) {
+      switch (iconName) {
+        case "person":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg>`;
+        case "briefcase":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
+        case "building":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2"/></svg>`;
+        case "graduationcap":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10l10-5 10 5-10 5-10-5z"/><path d="M6 12v5c2 1.8 4 2.5 6 2.5s4-.7 6-2.5v-5"/></svg>`;
+        case "laptop":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19h20"/></svg>`;
+        case "terminal":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 8 10 12 5 16"/><line x1="12" y1="16" x2="19" y2="16"/></svg>`;
+        case "cpu":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>`;
+        case "sparkles":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor"><path d="M12 2.5c.6 4.7 2.8 6.9 7.5 7.5-4.7.6-6.9 2.8-7.5 7.5-.6-4.7-2.8-6.9-7.5-7.5 4.7-.6 6.9-2.8 7.5-7.5Zm6.5 12.5c.3 2 1.2 2.9 3.2 3.2-2 .3-2.9 1.2-3.2 3.2-.3-2-1.2-2.9-3.2-3.2 2-.3 2.9-1.2 3.2-3.2Z"/></svg>`;
+        case "bolt":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/></svg>`;
+        case "flame":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c2.5 3.5 5 6.2 5 10a5 5 0 0 1-10 0c0-2.2 1.1-4.1 2.5-5.7.2 1.8 1.2 2.7 2.5 2.7 0-2.6-.3-4.9 0-7Z"/></svg>`;
+        case "rocket":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.3-2 4.5-2 4.5s3.2-.5 4.5-2c.8-.9.8-2.1 0-2.9-.8-.7-1.7-.4-2.5.4Z"/><path d="M12 15l-3-3c2.2-4.8 6.2-8 11.5-8.5-.5 5.3-3.7 9.3-8.5 11.5Z"/><path d="M9 12H5l-1 3 4 1M12 15v4l3 1 1-4"/></svg>`;
+        case "star":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2.5 14.9 8.5 21.5 9.4 16.7 14 17.9 20.6 12 17.5 6.1 20.6 7.3 14 2.5 9.4 9.1 8.5 12 2.5"/></svg>`;
+        case "crown":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h18l1-11-5.5 4.5L12 5 7.5 11.5 2 7l1 11Z"/></svg>`;
+        case "shield":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8 3.5v6c0 5.2-3.4 8.7-8 10.2-4.6-1.5-8-5-8-10.2V6l8-3.5Z"/></svg>`;
+        case "globe":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9Z"/></svg>`;
+        case "gamecontroller":
+          return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M7.5 10v4M5.5 12h4"/><circle cx="15.2" cy="11" r="1" fill="currentColor"/><circle cx="17.8" cy="13" r="1" fill="currentColor"/></svg>`;
+        default:
+          return "";
+      }
+    }
+
+    function planPillClass(plan) {
+      const lower = String(plan || "Free").toLowerCase();
+      if (lower.includes("ultra")) return "ultra";
+      if (lower.includes("pro") || lower.includes("plus") || lower.includes("team") || lower.includes("enterprise")) return "cyan";
+      return "";
+    }
 
     function escapeHtml(str) {
       return String(str ?? "")
@@ -621,6 +820,33 @@
       const accounts = s.savedAccounts || [];
       const mode = s.accountSwitchMode || "off";
       const threshold = s.accountSwitchThresholdPercent || 5;
+      const iconPresets = s.accountIconPresets || DEFAULT_ICON_PRESETS;
+      const colorPresets = s.accountColorPresets || DEFAULT_COLOR_PRESETS;
+      const pendingRestart = s.pendingRestartAction || null;
+      const isRestarting = Boolean(s.isRestartingAntigravity);
+
+      const restartBannerHtml = pendingRestart
+        ? `<div class="card" style="border-color:rgba(56,189,248,0.55);background:rgba(56,189,248,0.12)">
+            <div class="row">
+              <div style="flex:1;min-width:0">
+                <div class="row-title">${
+                  pendingRestart.type === "switch"
+                    ? `Restart Antigravity to activate ${escapeHtml(pendingRestart.label)}`
+                    : "Restart Antigravity for fresh Google sign-in"
+                }</div>
+                <div class="row-sub">${
+                  pendingRestart.type === "switch"
+                    ? "Gracefully closes Antigravity, re-applies the target credential after exit, and relaunches."
+                    : "Your previous account token is safely preserved. Restart opens Antigravity signed out."
+                }</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0">
+                ${pendingRestart.type === "add" ? `<button class="btn" id="btn-cancel-add-acct" ${isRestarting ? "disabled" : ""}>Cancel</button>` : ""}
+                <button class="btn btn-primary" id="btn-restart-agy" ${isRestarting ? "disabled" : ""}>${isRestarting ? "Restarting..." : "↻ Restart Antigravity"}</button>
+              </div>
+            </div>
+          </div>`
+        : "";
 
       const noticeHtml = s.accountSwitcherError
         ? `<div class="card" style="border-color:rgba(250,184,56,0.5);background:rgba(250,184,56,0.1)">
@@ -633,46 +859,120 @@
         ? `<div class="card" style="border-color:rgba(61,219,148,0.45);background:rgba(61,219,148,0.1)">
             <div class="row">
               <span style="font-size:11px">✓ ${escapeHtml(s.accountSwitcherNotice)}</span>
-              <button class="btn" id="btn-clear-acct-banner">Dismiss</button>
+              <div style="display:flex;gap:6px">
+                ${pendingRestart ? `<button class="btn btn-primary" id="btn-restart-agy-inline" ${isRestarting ? "disabled" : ""}>${isRestarting ? "Restarting..." : "↻ Restart"}</button>` : ""}
+                <button class="btn" id="btn-clear-acct-banner">Dismiss</button>
+              </div>
             </div>
           </div>`
         : "";
 
-      const awaitingHtml = s.isAwaitingNewAccountLogin
-        ? `<div class="card" style="border-color:rgba(56,189,248,0.45);background:rgba(56,189,248,0.1)">
-            <div class="row">
-              <span style="font-size:11px">Waiting for new Google sign-in inside Antigravity...</span>
-              <button class="btn" id="btn-cancel-add-acct">Cancel</button>
-            </div>
-          </div>`
-        : "";
+      const awaitingHtml =
+        s.isAwaitingNewAccountLogin && !pendingRestart
+          ? `<div class="card" style="border-color:rgba(56,189,248,0.45);background:rgba(56,189,248,0.1)">
+              <div class="row">
+                <span style="font-size:11px">Waiting for new Google sign-in inside Antigravity...</span>
+                <button class="btn" id="btn-cancel-add-acct">Cancel</button>
+              </div>
+            </div>`
+          : "";
 
       const cardsHtml = accounts.length === 0
         ? `<div class="row-sub">No saved accounts yet. Click "Snapshot Current" while signed into Antigravity.</div>`
         : accounts.map((acc) => {
             const st = acc.status || "ready";
-            const stClass = st === "active" ? "healthy" : st === "ready" ? "cyan" : "warn";
+            const stClass = st === "active" ? "healthy" : st === "ready" ? "cyan" : st === "needs_relogin" ? "crit" : "warn";
             const stLabel = st === "active" ? "Active" : st === "ready" ? "Ready" : st === "needs_relogin" ? "Re-login" : "Cooldown";
-            const isRenaming = renamingAccountId === acc.id;
+            const isEditing = editingAccountId === acc.id;
             const isConfirmSwitch = confirmingSwitchAccountId === acc.id;
             const isConfirmDelete = confirmingDeleteAccountId === acc.id;
 
-            const headerLeftHtml = isRenaming
-              ? `<div style="display:flex;align-items:center;gap:6px;flex:1">
-                  <input type="text" id="rename-in-${acc.id}" value="${escapeHtml(acc.label)}" style="flex:1;min-width:120px" />
-                  <button class="btn btn-primary" data-save-rename="${acc.id}">Save</button>
-                  <button class="btn" id="btn-cancel-rename">Cancel</button>
-                </div>`
-              : `<div>
-                  <div style="display:flex;align-items:center;gap:6px">
-                    <span class="row-title">${escapeHtml(acc.label)}</span>
-                    <span class="pill">${escapeHtml(acc.plan || "Free")}</span>
+            const previewIcon = isEditing ? draftAppearance.iconName : acc.iconName;
+            const previewColor = isEditing ? draftAppearance.iconColor : acc.iconColor;
+            const previewLabel = isEditing ? (draftAppearance.label || acc.email) : (acc.label || acc.email);
+            const accent = resolveAcctAccent(previewColor, st, acc.isActive);
+            const initial = escapeHtml(String(previewLabel || "?").trim().charAt(0).toUpperCase() || "?");
+            const avatarInner = previewIcon
+              ? renderPresetIconSvg(previewIcon, 16)
+              : `<span style="font-size:13px;font-weight:700">${initial}</span>`;
+
+            const avatarHtml = `
+              <button class="acct-avatar-btn" data-edit-acct="${acc.id}" title="Customize icon, color &amp; name" style="color:${accent};background:${accent}22;border-color:${accent}58">
+                ${avatarInner}
+              </button>
+            `;
+
+            const headerLeftHtml = `
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+                ${avatarHtml}
+                <div style="min-width:0;flex:1">
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                    <span class="row-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(acc.label)}</span>
+                    <button class="icon-edit-btn" data-edit-acct="${acc.id}" title="Edit name, icon &amp; color">✎</button>
+                    ${acc.isRecommended ? `<span class="pill healthy" title="Most worthwhile account to use right now">★ Best</span>` : ""}
+                    <span class="pill ${planPillClass(acc.plan)}">${escapeHtml(acc.plan || "Free")}</span>
                   </div>
-                  <div class="row-sub" style="font-family:ui-monospace,monospace">${escapeHtml(acc.email)}</div>
-                </div>`;
+                  <div class="row-sub" style="font-family:ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(acc.email)}</div>
+                </div>
+              </div>
+            `;
+
+            const appearanceDrawerHtml = isEditing
+              ? `
+                <div class="appearance-drawer">
+                  <div style="display:flex;flex-direction:column;gap:4px">
+                    <span class="appearance-label">Display Name</span>
+                    <input type="text" id="acct-label-in-${acc.id}" value="${escapeHtml(draftAppearance.label)}" placeholder="${escapeHtml(acc.email)}" />
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:5px">
+                    <span class="appearance-label">Accent Color</span>
+                    <div class="color-swatches">
+                      <button type="button" class="color-swatch-btn ${!draftAppearance.iconColor ? "selected" : ""}" data-pick-color="">Auto</button>
+                      ${colorPresets
+                        .map(
+                          (c) => `
+                            <button
+                              type="button"
+                              class="color-swatch-btn dot ${draftAppearance.iconColor === c.id ? "selected" : ""}"
+                              data-pick-color="${c.id}"
+                              title="${escapeHtml(c.label)}"
+                              style="background:${c.hex}"
+                            ></button>
+                          `
+                        )
+                        .join("")}
+                    </div>
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:5px">
+                    <span class="appearance-label">Avatar Icon</span>
+                    <div class="icon-grid">
+                      <button type="button" class="icon-tile-btn ${!draftAppearance.iconName ? "selected" : ""}" data-pick-icon="" title="Use Initial">Aa</button>
+                      ${iconPresets
+                        .map(
+                          (ic) => `
+                            <button
+                              type="button"
+                              class="icon-tile-btn ${draftAppearance.iconName === ic.id ? "selected" : ""}"
+                              data-pick-icon="${ic.id}"
+                              title="${escapeHtml(ic.label)}"
+                            >
+                              ${renderPresetIconSvg(ic.id, 14)}
+                            </button>
+                          `
+                        )
+                        .join("")}
+                    </div>
+                  </div>
+                  <div class="row" style="justify-content:flex-end;gap:6px">
+                    <button type="button" class="btn" id="btn-cancel-appearance">Cancel</button>
+                    <button type="button" class="btn btn-primary" data-save-appearance="${acc.id}">Save Appearance</button>
+                  </div>
+                </div>
+              `
+              : "";
 
             let actionsHtml = "";
-            if (isRenaming) {
+            if (isEditing) {
               actionsHtml = "";
             } else if (!acc.isActive && isConfirmSwitch) {
               actionsHtml = `
@@ -680,7 +980,7 @@
                   <span class="row-sub">Switch Antigravity to <b>${escapeHtml(acc.label)}</b>?</span>
                   <div style="display:flex;gap:6px">
                     <button class="btn" id="btn-cancel-switch">Cancel</button>
-                    <button class="btn btn-primary" data-confirm-switch="${acc.id}" ${s.isSwitchingAccount ? "disabled" : ""}>Confirm</button>
+                    <button class="btn btn-primary" data-confirm-switch="${acc.id}" ${s.isSwitchingAccount || isRestarting ? "disabled" : ""}>Confirm</button>
                   </div>
                 </div>`;
             } else if (!acc.isActive && isConfirmDelete) {
@@ -695,14 +995,14 @@
             } else if (!acc.isActive) {
               actionsHtml = `
                 <div class="row" style="justify-content:flex-end;gap:6px">
-                  <button class="btn" data-rename-acct="${acc.id}">Rename</button>
+                  <button class="btn" data-edit-acct="${acc.id}">Customize</button>
                   <button class="btn" data-delete-acct="${acc.id}">Remove</button>
-                  <button class="btn btn-primary" data-switch-acct="${acc.id}" ${s.isSwitchingAccount ? "disabled" : ""}>${s.isSwitchingAccount ? "Switching..." : "Switch"}</button>
+                  <button class="btn btn-primary" data-switch-acct="${acc.id}" ${s.isSwitchingAccount || isRestarting ? "disabled" : ""}>${s.isSwitchingAccount ? "Switching..." : "Switch"}</button>
                 </div>`;
             } else {
               actionsHtml = `
                 <div class="row" style="justify-content:flex-end">
-                  <button class="btn" data-rename-acct="${acc.id}">Rename</button>
+                  <button class="btn" data-edit-acct="${acc.id}">Customize</button>
                 </div>`;
             }
 
@@ -716,6 +1016,7 @@
                   <div>5h: <b>${acc.effectiveFiveHourPercent ?? 100}%</b> · <span class="row-sub">${escapeHtml(acc.fiveHourCountdownText || "Ready")}</span></div>
                   <div>Weekly: <b>${acc.effectiveWeeklyPercent ?? 100}%</b> · <span class="row-sub">${escapeHtml(acc.weeklyCountdownText || "Ready")}</span></div>
                 </div>
+                ${appearanceDrawerHtml}
                 ${actionsHtml}
               </div>
             `;
@@ -736,15 +1037,16 @@
           </div>
         </div>
         ${enabled ? `
+          ${restartBannerHtml}
           ${awaitingHtml}
           ${noticeHtml}
           <div>
-            <div class="section-title">Saved Accounts</div>
-            <div class="section-sub">Active account is queried live; inactive accounts project expired reset timers automatically.</div>
+            <div class="section-title">Saved Accounts (Ranked by Best Current Value)</div>
+            <div class="section-sub">Sorted automatically by usable headroom &amp; upcoming reset urgency so expiring quota gets used first. Click any avatar or ✎ to set a custom icon, color, and name.</div>
             <div class="card">
               <div class="row" style="justify-content:flex-start;gap:8px">
-                <button class="btn" id="btn-snapshot-acct" ${s.isSwitchingAccount ? "disabled" : ""}>Snapshot Current</button>
-                <button class="btn btn-primary" id="btn-add-acct" ${s.isSwitchingAccount || s.isAwaitingNewAccountLogin ? "disabled" : ""}>+ Add Account</button>
+                <button class="btn" id="btn-snapshot-acct" ${s.isSwitchingAccount || isRestarting ? "disabled" : ""}>Snapshot Current</button>
+                <button class="btn btn-primary" id="btn-add-acct" ${s.isSwitchingAccount || isRestarting || s.isAwaitingNewAccountLogin ? "disabled" : ""}>+ Add Account</button>
               </div>
               ${cardsHtml}
             </div>
@@ -905,6 +1207,12 @@
       document.getElementById("btn-cancel-add-acct")?.addEventListener("click", () => {
         window.orbitSettings.cancelAddAccount();
       });
+      document.getElementById("btn-restart-agy")?.addEventListener("click", () => {
+        window.orbitSettings.restartAntigravity?.();
+      });
+      document.getElementById("btn-restart-agy-inline")?.addEventListener("click", () => {
+        window.orbitSettings.restartAntigravity?.();
+      });
       document.getElementById("btn-clear-acct-banner")?.addEventListener("click", () => {
         window.orbitSettings.clearAccountBanner();
       });
@@ -912,7 +1220,7 @@
         el.addEventListener("click", () => {
           confirmingSwitchAccountId = el.getAttribute("data-switch-acct");
           confirmingDeleteAccountId = null;
-          renamingAccountId = null;
+          editingAccountId = null;
           render();
         });
       });
@@ -931,7 +1239,7 @@
         el.addEventListener("click", () => {
           confirmingDeleteAccountId = el.getAttribute("data-delete-acct");
           confirmingSwitchAccountId = null;
-          renamingAccountId = null;
+          editingAccountId = null;
           render();
         });
       });
@@ -946,29 +1254,67 @@
           window.orbitSettings.deleteAccount(id);
         });
       });
-      document.querySelectorAll("[data-rename-acct]").forEach((el) => {
+      document.querySelectorAll("[data-edit-acct]").forEach((el) => {
         el.addEventListener("click", () => {
-          renamingAccountId = el.getAttribute("data-rename-acct");
+          const id = el.getAttribute("data-edit-acct");
+          if (editingAccountId === id) {
+            editingAccountId = null;
+            render();
+            return;
+          }
+          const acc = (snapshot?.savedAccounts || []).find((a) => a.id === id);
+          if (!acc) return;
+          editingAccountId = id;
+          draftAppearance = {
+            label: acc.label || acc.email || "",
+            iconName: acc.iconName || null,
+            iconColor: acc.iconColor || null,
+          };
           confirmingSwitchAccountId = null;
           confirmingDeleteAccountId = null;
           render();
-          document.getElementById(`rename-in-${renamingAccountId}`)?.focus();
+          document.getElementById(`acct-label-in-${id}`)?.focus();
         });
       });
-      document.getElementById("btn-cancel-rename")?.addEventListener("click", () => {
-        renamingAccountId = null;
+      if (editingAccountId) {
+        const labelInput = document.getElementById(`acct-label-in-${editingAccountId}`);
+        labelInput?.addEventListener("input", (e) => {
+          draftAppearance.label = e.target.value;
+        });
+      }
+      document.querySelectorAll("[data-pick-color]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const picked = el.getAttribute("data-pick-color") || null;
+          draftAppearance.iconColor = picked;
+          render();
+        });
+      });
+      document.querySelectorAll("[data-pick-icon]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const picked = el.getAttribute("data-pick-icon") || null;
+          draftAppearance.iconName = picked;
+          render();
+        });
+      });
+      document.getElementById("btn-cancel-appearance")?.addEventListener("click", () => {
+        editingAccountId = null;
         render();
       });
-      document.querySelectorAll("[data-save-rename]").forEach((el) => {
-        el.addEventListener("click", () => {
-          const id = el.getAttribute("data-save-rename");
-          const input = document.getElementById(`rename-in-${id}`);
-          const next = input?.value?.trim();
-          renamingAccountId = null;
-          if (next) {
-            window.orbitSettings.renameAccount(id, next);
-          } else {
-            render();
+      document.querySelectorAll("[data-save-appearance]").forEach((el) => {
+        el.addEventListener("click", async () => {
+          const id = el.getAttribute("data-save-appearance");
+          const input = document.getElementById(`acct-label-in-${id}`);
+          const nextLabel = (input ? input.value : draftAppearance.label || "").trim();
+          const payload = {
+            label: nextLabel,
+            iconName: draftAppearance.iconName || null,
+            iconColor: draftAppearance.iconColor || null,
+          };
+          editingAccountId = null;
+          if (window.orbitSettings.updateAccountAppearance) {
+            await window.orbitSettings.updateAccountAppearance(id, payload);
+          } else if (nextLabel) {
+            await window.orbitSettings.renameAccount(id, nextLabel);
           }
         });
       });

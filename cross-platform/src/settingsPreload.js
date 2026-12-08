@@ -22,7 +22,10 @@ contextBridge.exposeInMainWorld("orbitSettings", {
   switchAccount: (id) => ipcRenderer.invoke("accounts:switch", id),
   beginAddAccount: () => ipcRenderer.invoke("accounts:add"),
   cancelAddAccount: () => ipcRenderer.invoke("accounts:cancel-add"),
+  restartAntigravity: () => ipcRenderer.invoke("accounts:restart-antigravity"),
   renameAccount: (id, label) => ipcRenderer.invoke("accounts:rename", { id, label }),
+  updateAccountAppearance: (id, appearance) =>
+    ipcRenderer.invoke("accounts:update-appearance", { id, ...(appearance || {}) }),
   deleteAccount: (id) => ipcRenderer.invoke("accounts:delete", id),
   clearAccountBanner: () => ipcRenderer.invoke("accounts:clear-banner"),
   close: () => ipcRenderer.send("settings:close"),

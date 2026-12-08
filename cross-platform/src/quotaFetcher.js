@@ -886,17 +886,52 @@ function parseGetUserStatusResponse(rawJson) {
       ? u.profile_picture_url.trim()
       : "";
 
-  const planInfo = u.planStatus?.planInfo || {};
-  const explicitPlan =
-    typeof planInfo.planName === "string" ? planInfo.planName.trim() : "";
-  const tier = String(planInfo.teamsTier || "").toUpperCase();
+  // Prioritize userStatus.userTier (e.g. "free-tier", "g1-pro-tier", "g1-ultra-tier")
+  // because planStatus.planInfo frequently reports TEAMS_TIER_PRO / "Pro" even on Free accounts.
+  const userTier = u.userTier || {};
+  const tierId = typeof userTier.id === "string" ? userTier.id.trim() : "";
+  const tierName = typeof userTier.name === "string" ? userTier.name.trim() : "";
+  const tierCombined = `${tierId} ${tierName}`.trim().toLowerCase();
 
-  let plan = explicitPlan;
+  let plan = "";
+  if (tierCombined) {
+    if (tierCombined.includes("ultra")) plan = "Ultra";
+    else if (tierCombined.includes("pro")) plan = "Pro";
+    else if (tierCombined.includes("plus")) plan = "Plus";
+    else if (tierCombined.includes("enterprise") || tierCombined.includes("business")) {
+      plan = "Enterprise";
+    } else if (tierCombined.includes("team")) plan = "Teams";
+    else if (
+      tierCombined.includes("free") ||
+      tierCombined.includes("standard") ||
+      tierCombined.includes("basic")
+    ) {
+      plan = "Free";
+    } else if (tierName) {
+      plan = tierName;
+    }
+  }
+
   if (!plan) {
-    if (tier.includes("PRO") || tier.includes("PLUS")) plan = "Pro";
-    else if (tier.includes("TEAMS")) plan = "Teams";
-    else if (tier.includes("ENTERPRISE")) plan = "Enterprise";
-    else plan = "Free";
+    const planInfo = u.planStatus?.planInfo || {};
+    const explicitPlan = [
+      planInfo.planDisplayName,
+      planInfo.displayName,
+      planInfo.planName,
+      planInfo.tierName,
+    ]
+      .map((v) => (typeof v === "string" ? v.trim() : ""))
+      .find(Boolean) || "";
+    const tier = String(planInfo.teamsTier || "").toUpperCase();
+
+    plan = explicitPlan;
+    if (!plan) {
+      if (tier.includes("ULTRA")) plan = "Ultra";
+      else if (tier.includes("PRO") || tier.includes("PLUS")) plan = "Pro";
+      else if (tier.includes("TEAMS")) plan = "Teams";
+      else if (tier.includes("ENTERPRISE")) plan = "Enterprise";
+      else plan = "Free";
+    }
   }
 
   return { email, name, plan, profilePictureUrl };

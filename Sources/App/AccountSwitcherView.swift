@@ -3,19 +3,93 @@ import SwiftUI
 import AntigravityUsageCore
 #endif
 
-/// Reusable 1-click Smart Switch banner shown when active 5h quota drops below threshold
-/// and a ready backup account is available.
+/// Shared compact button that gracefully restarts Antigravity Desktop and applies any staged
+/// account switch or clean new-account sign-in between quit and relaunch.
+struct RestartAntigravityButtonView: View {
+    @ObservedObject var viewModel: UsageViewModel
+    let palette: ThemePalette
+
+    var body: some View {
+        Button {
+            Task { await viewModel.restartAntigravityToApplyPendingAction() }
+        } label: {
+            HStack(spacing: 4) {
+                if viewModel.isRestartingAntigravity {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                Text(viewModel.isRestartingAntigravity ? "Restarting..." : "Restart Antigravity")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(palette.semanticHealthy)
+        .controlSize(.mini)
+        .disabled(viewModel.isRestartingAntigravity)
+    }
+}
+
+/// Reusable 1-click Smart Switch / Pending Restart banner shown when a switch or sign-in
+/// requires restarting Antigravity, or when active 5h quota drops below threshold.
 struct SmartSwitchBannerView: View {
     @ObservedObject var viewModel: UsageViewModel
     let palette: ThemePalette
 
     var body: some View {
-        if let target = viewModel.suggestedSwitchTarget {
-            let pct = target.effectiveFiveHourPercent()
+        if let pending = viewModel.pendingRestartAction {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                Image(systemName: "arrow.clockwise.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(palette.semanticWarning)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(pendingTitle(pending))
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundColor(palette.primaryText)
+                        .lineLimit(1)
+                    Text("Restart Antigravity to apply")
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .foregroundColor(palette.secondaryText)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                RestartAntigravityButtonView(viewModel: viewModel, palette: palette)
+
+                Button {
+                    viewModel.clearAccountBannerMessages()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(palette.mutedText)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(palette.semanticWarning.opacity(0.12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(palette.semanticWarning.opacity(0.45), lineWidth: 0.8)
+                    )
+            )
+        } else if let target = viewModel.suggestedSwitchTarget {
+            let pct = target.effectiveFiveHourPercent()
+            HStack(spacing: 8) {
+                AccountAvatarView(
+                    iconName: target.iconName ?? "arrow.triangle.2.circlepath",
+                    iconColor: target.iconColor ?? AccountColorPreset.amber.rawValue,
+                    initials: target.displayInitials,
+                    isActive: false,
+                    size: 22,
+                    palette: palette
+                )
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("5h quota low")
@@ -62,18 +136,290 @@ struct SmartSwitchBannerView: View {
             )
         }
     }
+
+    private func pendingTitle(_ action: PendingAntigravityRestartAction) -> String {
+        switch action {
+        case .switchToProfile(_, let label):
+            return "Switch staged: \(label)"
+        case .addNewAccount:
+            return "Ready for new sign-in"
+        }
+    }
 }
 
-/// Glassmorphic account profile card with inline rename, 5h/weekly quota bars,
+/// Resolves a stored `AccountColorPreset` key into a theme-aware `Color`.
+enum AccountAvatarStyle {
+    static func color(for key: String?, isActive: Bool, palette: ThemePalette) -> Color {
+        if let key, let preset = AccountColorPreset(rawValue: key) {
+            switch preset {
+            case .emerald: return palette.semanticHealthy
+            case .cyan: return palette.accentCyan
+            case .indigo: return Color(red: 0.48, green: 0.52, blue: 0.98)
+            case .amber: return palette.semanticWarning
+            case .rose: return Color(red: 0.98, green: 0.42, blue: 0.54)
+            case .slate: return palette.secondaryText
+            }
+        }
+        return isActive ? palette.semanticHealthy : palette.secondaryText
+    }
+
+    static func initials(from label: String, email: String = "") -> String {
+        let cleaned = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = cleaned.first {
+            return String(first).uppercased()
+        }
+        let emailClean = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = emailClean.first {
+            return String(first).uppercased()
+        }
+        return "A"
+    }
+}
+
+/// Reusable circular avatar badge showing either the user's chosen SF Symbol icon or initials.
+struct AccountAvatarView: View {
+    let iconName: String?
+    let iconColor: String?
+    let initials: String
+    let isActive: Bool
+    var size: CGFloat = 28
+    let palette: ThemePalette
+
+    var body: some View {
+        let hasCustomColor = (iconColor != nil && AccountColorPreset(rawValue: iconColor!) != nil)
+        let accent = AccountAvatarStyle.color(for: iconColor, isActive: isActive, palette: palette)
+
+        ZStack {
+            Circle()
+                .fill(
+                    hasCustomColor || isActive
+                        ? accent.opacity(isActive ? 0.22 : 0.16)
+                        : palette.controlFill
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            (hasCustomColor || isActive)
+                                ? accent.opacity(isActive ? 0.85 : 0.48)
+                                : palette.controlBorder.opacity(0.5),
+                            lineWidth: isActive ? 1.2 : 0.8
+                        )
+                )
+                .frame(width: size, height: size)
+
+            if let iconName, !iconName.isEmpty {
+                Image(systemName: iconName)
+                    .font(.system(size: size * 0.45, weight: .semibold))
+                    .foregroundColor((hasCustomColor || isActive) ? accent : palette.primaryText)
+            } else {
+                Text(initials)
+                    .font(.system(size: size * 0.43, weight: .bold, design: .rounded))
+                    .foregroundColor((hasCustomColor || isActive) ? accent : palette.primaryText)
+            }
+        }
+    }
+}
+
+/// Compact popover for editing an account's display name, preset icon, and accent color.
+struct AccountAppearancePopoverView: View {
+    let profile: AntigravityAccountProfile
+    @ObservedObject var viewModel: UsageViewModel
+    let palette: ThemePalette
+    @Binding var isPresented: Bool
+
+    @State private var labelDraft: String
+    @State private var selectedIcon: String?
+    @State private var selectedColor: String?
+
+    init(
+        profile: AntigravityAccountProfile,
+        viewModel: UsageViewModel,
+        palette: ThemePalette,
+        isPresented: Binding<Bool>
+    ) {
+        self.profile = profile
+        self.viewModel = viewModel
+        self.palette = palette
+        self._isPresented = isPresented
+        _labelDraft = State(initialValue: profile.label)
+        _selectedIcon = State(initialValue: profile.iconName)
+        _selectedColor = State(initialValue: profile.iconColor)
+    }
+
+    private let iconColumns = Array(repeating: GridItem(.fixed(26), spacing: 6), count: 8)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                AccountAvatarView(
+                    iconName: selectedIcon,
+                    iconColor: selectedColor,
+                    initials: AccountAvatarStyle.initials(from: labelDraft, email: profile.email),
+                    isActive: profile.isActive,
+                    size: 28,
+                    palette: palette
+                )
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Customize Account")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .foregroundColor(palette.primaryText)
+                    Text(profile.email)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundColor(palette.mutedText)
+                        .lineLimit(1)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Display Name")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(palette.secondaryText)
+                TextField("Account name", text: $labelDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .onSubmit { saveChanges() }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Icon")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(palette.secondaryText)
+                    Spacer()
+                    Button("Initials") {
+                        selectedIcon = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(selectedIcon == nil ? palette.semanticHealthy : palette.mutedText)
+                }
+
+                LazyVGrid(columns: iconColumns, spacing: 6) {
+                    ForEach(AccountIconPreset.allCases) { preset in
+                        let isSelected = selectedIcon == preset.rawValue
+                        let tint = AccountAvatarStyle.color(for: selectedColor, isActive: profile.isActive, palette: palette)
+                        Button {
+                            selectedIcon = preset.rawValue
+                        } label: {
+                            Image(systemName: preset.rawValue)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(isSelected ? tint : palette.secondaryText)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(isSelected ? tint.opacity(0.20) : palette.controlFill)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(
+                                                    isSelected ? tint.opacity(0.85) : palette.controlBorder.opacity(0.35),
+                                                    lineWidth: isSelected ? 1.1 : 0.6
+                                                )
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.title)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Color")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(palette.secondaryText)
+
+                HStack(spacing: 8) {
+                    Button {
+                        selectedColor = nil
+                    } label: {
+                        Text("Auto")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(selectedColor == nil ? palette.primaryText : palette.mutedText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(selectedColor == nil ? palette.controlActiveFill : palette.controlFill)
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(
+                                                selectedColor == nil ? palette.primaryText.opacity(0.45) : palette.controlBorder.opacity(0.4),
+                                                lineWidth: 0.8
+                                            )
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(AccountColorPreset.allCases) { preset in
+                        let swatch = AccountAvatarStyle.color(for: preset.rawValue, isActive: false, palette: palette)
+                        let isSelected = selectedColor == preset.rawValue
+                        Button {
+                            selectedColor = preset.rawValue
+                        } label: {
+                            Circle()
+                                .fill(swatch)
+                                .frame(width: 16, height: 16)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(isSelected ? 0.95 : 0.0), lineWidth: 2)
+                                )
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(swatch.opacity(0.85), lineWidth: isSelected ? 1 : 0)
+                                        .padding(-2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.title)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    isPresented = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Save") {
+                    saveChanges()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.semanticHealthy)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(width: 274)
+        .environment(\.colorScheme, palette.colorScheme)
+    }
+
+    private func saveChanges() {
+        let trimmed = labelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        viewModel.updateAccountAppearance(
+            id: profile.id,
+            label: trimmed.isEmpty ? profile.label : trimmed,
+            iconName: selectedIcon,
+            iconColor: selectedColor
+        )
+        isPresented = false
+    }
+}
+
+/// Glassmorphic account profile card with inline icon/name customization, 5h/weekly quota bars,
 /// live reset countdowns, confirmed switch, and delete action.
 struct AccountProfileCardView: View {
     let profile: AntigravityAccountProfile
+    var isBestRecommended: Bool = false
     @ObservedObject var viewModel: UsageViewModel
     let palette: ThemePalette
     var compact: Bool = false
 
-    @State private var isEditingLabel: Bool = false
-    @State private var labelDraft: String = ""
+    @State private var isEditingAppearance: Bool = false
     @State private var confirmingSwitch: Bool = false
     @State private var confirmingDelete: Bool = false
 
@@ -85,50 +431,50 @@ struct AccountProfileCardView: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
-                avatarBadge
+                Button {
+                    isEditingAppearance = true
+                } label: {
+                    avatarBadge
+                }
+                .buttonStyle(.plain)
+                .help("Customize icon, color & name")
+                .popover(isPresented: $isEditingAppearance, arrowEdge: .bottom) {
+                    AccountAppearancePopoverView(
+                        profile: profile,
+                        viewModel: viewModel,
+                        palette: palette,
+                        isPresented: $isEditingAppearance
+                    )
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    if isEditingLabel {
-                        HStack(spacing: 4) {
-                            TextField("Account label", text: $labelDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                                .onSubmit { commitRename() }
-
-                            Button("Save") { commitRename() }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.mini)
-
-                            Button("Cancel") { isEditingLabel = false }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                        }
-                    } else {
-                        HStack(spacing: 5) {
-                            Text(profile.label)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundColor(palette.primaryText)
-                                .lineLimit(1)
-
-                            Button {
-                                labelDraft = profile.label
-                                isEditingLabel = true
-                            } label: {
-                                Image(systemName: "pencil")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundColor(palette.mutedText)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Rename account label")
-
-                            planBadge(profile.plan)
-                        }
-
-                        Text(profile.email)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(palette.mutedText)
+                    HStack(spacing: 5) {
+                        Text(profile.label)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundColor(palette.primaryText)
                             .lineLimit(1)
+
+                        Button {
+                            isEditingAppearance = true
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundColor(palette.mutedText)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Customize icon, color & name")
+
+                        planBadge(profile.plan)
+
+                        if isBestRecommended {
+                            bestBadge
+                        }
                     }
+
+                    Text(profile.email)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(palette.mutedText)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 4)
@@ -241,38 +587,46 @@ struct AccountProfileCardView: View {
         )
     }
 
-    private func commitRename() {
-        let trimmed = labelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            viewModel.renameAccount(id: profile.id, label: trimmed)
-        }
-        isEditingLabel = false
+    private var avatarBadge: some View {
+        AccountAvatarView(
+            iconName: profile.iconName,
+            iconColor: profile.iconColor,
+            initials: profile.displayInitials,
+            isActive: profile.isActive,
+            size: 28,
+            palette: palette
+        )
     }
 
-    private var avatarBadge: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: profile.isActive
-                            ? [palette.semanticHealthy, Color(red: 0.22, green: 0.74, blue: 0.97)]
-                            : [palette.controlActiveFill, palette.controlFill],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 28, height: 28)
-
-            Text(profile.displayInitials)
-                .font(.system(size: 12, weight: .bold, design: .rounded))
-                .foregroundColor(profile.isActive ? Color.black.opacity(0.85) : palette.primaryText)
+    private var bestBadge: some View {
+        HStack(spacing: 2.5) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 8, weight: .bold))
+            Text("Best")
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
         }
+        .foregroundColor(palette.accentCyan)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(
+            Capsule()
+                .fill(palette.accentCyan.opacity(0.15))
+        )
     }
 
     private func planBadge(_ plan: String) -> some View {
-        Text(plan)
+        let lower = plan.lowercased()
+        let color: Color = {
+            if lower.contains("ultra") { return palette.accentCyan }
+            if lower.contains("pro") || lower.contains("plus") || lower.contains("enterprise") {
+                return palette.semanticHealthy
+            }
+            return palette.secondaryText
+        }()
+
+        return Text(plan)
             .font(.system(size: 9, weight: .bold, design: .rounded))
-            .foregroundColor(plan.lowercased().contains("pro") ? palette.semanticHealthy : palette.secondaryText)
+            .foregroundColor(color)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
             .background(
@@ -432,23 +786,33 @@ struct AccountSwitcherPanelView: View {
     }
 
     private func statusBanner(text: String, isError: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundColor(isError ? palette.semanticWarning : palette.semanticHealthy)
-            Text(text)
-                .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundColor(palette.primaryText)
-                .lineLimit(3)
-            Spacer()
-            Button {
-                viewModel.clearAccountBannerMessages()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(palette.mutedText)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(isError ? palette.semanticWarning : palette.semanticHealthy)
+                    .padding(.top, 1)
+                Text(text)
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundColor(palette.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button {
+                    viewModel.clearAccountBannerMessages()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(palette.mutedText)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+
+            if viewModel.pendingRestartAction != nil {
+                HStack {
+                    Spacer()
+                    RestartAntigravityButtonView(viewModel: viewModel, palette: palette)
+                }
+            }
         }
         .padding(8)
         .background(
@@ -475,10 +839,14 @@ struct AccountSwitcherPanelView: View {
     }
 
     private var accountsList: some View {
-        VStack(spacing: 7) {
-            ForEach(viewModel.savedAccounts) { profile in
+        let now = Date()
+        let ordered = viewModel.sortedSavedAccounts(relativeTo: now)
+        let bestId = viewModel.bestAccountId(relativeTo: now)
+        return VStack(spacing: 7) {
+            ForEach(ordered) { profile in
                 AccountProfileCardView(
                     profile: profile,
+                    isBestRecommended: profile.id == bestId,
                     viewModel: viewModel,
                     palette: palette,
                     compact: true
@@ -534,7 +902,7 @@ struct AccountSwitcherPanelView: View {
 }
 
 /// Bento card in the Usage tab showing pooled/aggregated quota across all saved Antigravity accounts
-/// alongside separate per-account Bento cards with live 5h/weekly gauges and 1-click switch actions.
+/// alongside an unmistakably nested drawer of per-account sub-rows sorted by current value.
 struct AggregatedAccountsBentoCardView: View {
     let aggregate: AggregatedAccountsUsage
     let now: Date
@@ -544,8 +912,8 @@ struct AggregatedAccountsBentoCardView: View {
     var body: some View {
         let agyAccent = UsageWidgetLayout.accentColor(for: QuotaProviderID.antigravity.rawValue)
 
-        return VStack(alignment: .leading, spacing: 7) {
-            GlassBentoCard(palette: palette, cornerRadius: 15, padding: 11) {
+        return GlassBentoCard(palette: palette, cornerRadius: 15, padding: 11) {
+            VStack(alignment: .leading, spacing: 8) {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
                         viewModel.isAccountPoolExpanded.toggle()
@@ -655,11 +1023,24 @@ struct AggregatedAccountsBentoCardView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-            }
 
-            if viewModel.isAccountPoolExpanded {
-                ForEach(aggregate.accounts) { item in
-                    individualAccountCard(item)
+                if viewModel.isAccountPoolExpanded {
+                    Divider()
+                        .overlay(palette.divider)
+
+                    VStack(spacing: 6) {
+                        ForEach(aggregate.accounts) { item in
+                            nestedAccountRow(item)
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(agyAccent.opacity(0.42))
+                            .frame(width: 2)
+                            .padding(.vertical, 3)
+                    }
+                    .padding(.leading, 8)
                 }
             }
         }
@@ -681,7 +1062,7 @@ struct AggregatedAccountsBentoCardView: View {
         .background(Capsule().fill(palette.controlFill))
     }
 
-    private func individualAccountCard(_ item: AccountUsageBreakdownItem) -> some View {
+    private func nestedAccountRow(_ item: AccountUsageBreakdownItem) -> some View {
         let statusColor: Color = {
             switch item.status {
             case .active: return palette.semanticHealthy
@@ -693,99 +1074,130 @@ struct AggregatedAccountsBentoCardView: View {
 
         let showSwitchButton = !item.isActive && item.status == .ready
 
-        return GlassBentoCard(palette: palette, cornerRadius: 13, padding: 9) {
-            HStack(spacing: 10) {
-                if item.status == .needsRelogin {
-                    ZStack {
-                        GlassCircularGauge(
-                            fraction: 0.0,
-                            size: 34,
-                            lineWidth: 3.4,
-                            showPercentageText: false,
-                            palette: palette
-                        )
-                        Text("!")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                            .foregroundColor(palette.semanticCritical)
-                    }
-                } else {
+        return HStack(spacing: 8) {
+            if item.status == .needsRelogin {
+                ZStack {
                     GlassCircularGauge(
-                        fraction: item.fiveHourFraction,
-                        size: 34,
-                        lineWidth: 3.4,
-                        fontSize: 10,
+                        fraction: 0.0,
+                        size: 30,
+                        lineWidth: 3.0,
+                        showPercentageText: false,
                         palette: palette
                     )
+                    Text("!")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundColor(palette.semanticCritical)
                 }
+            } else {
+                GlassCircularGauge(
+                    fraction: item.fiveHourFraction,
+                    size: 30,
+                    lineWidth: 3.0,
+                    fontSize: 9.5,
+                    palette: palette
+                )
+            }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4.5) {
+                    AccountAvatarView(
+                        iconName: item.iconName,
+                        iconColor: item.iconColor,
+                        initials: AccountAvatarStyle.initials(from: item.label, email: item.email),
+                        isActive: item.isActive,
+                        size: 17,
+                        palette: palette
+                    )
 
-                        Text(item.label)
-                            .font(.system(size: 11.5, weight: item.isActive ? .semibold : .medium, design: .rounded))
-                            .foregroundColor(palette.primaryText)
-                            .lineLimit(1)
+                    Text(item.label)
+                        .font(.system(size: 11, weight: item.isActive ? .semibold : .medium, design: .rounded))
+                        .foregroundColor(palette.primaryText)
+                        .lineLimit(1)
 
-                        Text(item.status.displayTitle)
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                            .foregroundColor(statusColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(statusColor.opacity(0.15)))
+                    Text(item.status.displayTitle)
+                        .font(.system(size: 8, weight: .bold, design: .rounded))
+                        .foregroundColor(statusColor)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(statusColor.opacity(0.15)))
 
-                        Spacer(minLength: 4)
-
-                        if showSwitchButton {
-                            Button("Switch") {
-                                Task { await viewModel.switchToAccount(id: item.id) }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .disabled(viewModel.isSwitchingAccount)
-                        } else if item.status != .needsRelogin {
-                            Text(
-                                item.fiveHourShortReset.map { "5h: \(item.fiveHourPercent)% · \($0)" }
-                                    ?? "5h \(item.fiveHourPercent)%"
-                            )
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(palette.semanticColor(for: item.fiveHourFraction))
+                    if item.isRecommended {
+                        HStack(spacing: 2) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 7.5, weight: .bold))
+                            Text("Best")
+                                .font(.system(size: 8, weight: .bold, design: .rounded))
                         }
+                        .foregroundColor(palette.accentCyan)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(palette.accentCyan.opacity(0.14)))
                     }
 
-                    if item.status == .needsRelogin {
-                        Text("Session expired — sign in to restore")
-                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                            .foregroundColor(palette.semanticCritical)
-                            .lineLimit(1)
-                    } else {
-                        VStack(alignment: .leading, spacing: 2.5) {
-                            HStack {
-                                Text("Weekly")
-                                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                    .foregroundColor(palette.mutedText)
+                    Spacer(minLength: 4)
 
-                                Spacer()
-
-                                Text(
-                                    showSwitchButton && item.fiveHourShortReset != nil
-                                        ? "5h ↻ \(item.fiveHourShortReset!) · Wk \(item.weeklyPercent)%"
-                                        : "\(item.weeklyPercent)% left"
-                                )
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(palette.secondaryText)
-                            }
-
-                            GlassProgressBar(fraction: item.weeklyFraction, height: 3.5, palette: palette)
+                    if showSwitchButton {
+                        Button("Switch") {
+                            Task { await viewModel.switchToAccount(id: item.id) }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .disabled(viewModel.isSwitchingAccount)
+                    } else if item.status != .needsRelogin {
+                        Text(
+                            item.fiveHourShortReset.map { "5h: \(item.fiveHourPercent)% · \($0)" }
+                                ?? "5h \(item.fiveHourPercent)%"
+                        )
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(palette.semanticColor(for: item.fiveHourFraction))
+                    }
+                }
+
+                if item.status == .needsRelogin {
+                    Text("Session expired — sign in to restore")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundColor(palette.semanticCritical)
+                        .lineLimit(1)
+                } else {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack {
+                            Text("Weekly")
+                                .font(.system(size: 9, weight: .medium, design: .rounded))
+                                .foregroundColor(palette.mutedText)
+
+                            Spacer()
+
+                            Text(
+                                showSwitchButton && item.fiveHourShortReset != nil
+                                    ? "5h ↻ \(item.fiveHourShortReset!) · Wk \(item.weeklyPercent)%"
+                                    : "\(item.weeklyPercent)% left"
+                            )
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(palette.secondaryText)
+                        }
+
+                        GlassProgressBar(fraction: item.weeklyFraction, height: 3, palette: palette)
                     }
                 }
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(item.isActive ? palette.controlActiveFill.opacity(0.50) : palette.controlFill.opacity(0.45))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            item.isActive
+                                ? palette.semanticHealthy.opacity(0.42)
+                                : palette.controlBorder.opacity(0.28),
+                            lineWidth: item.isActive ? 0.9 : 0.6
+                        )
+                )
+        )
     }
 }

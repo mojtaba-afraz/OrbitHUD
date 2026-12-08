@@ -5,16 +5,28 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  ACCOUNT_ICON_PRESETS,
+  ACCOUNT_COLOR_PRESETS,
   AntigravityAccountVault,
+  sortProfilesByWorthwhileness,
   computeAggregatedAccountsUsage,
   formatAccountUnits,
 } = require("../src/accounts/accountVault");
-const { readAppStorageEmail, writeAppStorageEmail } = require("../src/accounts/credentialBridge");
+const {
+  APP_STORAGE_PRIMARY_EMAIL_KEY,
+  APP_STORAGE_LEGACY_EMAIL_KEY,
+  parseSessionPayload,
+  decodeWinCredBlob,
+  decodeDarwinSecurityPasswordOutput,
+  readAppStorageEmail,
+  writeAppStorageEmail,
+} = require("../src/accounts/credentialBridge");
 const { parseGetUserStatusResponse } = require("../src/quotaFetcher");
 const { QuotaAlertEvaluator } = require("../src/quotaAlerts");
 const { QuotaBurnRateTracker } = require("../src/burnRate");
 
-function testParseGetUserStatus() {
+function testParseGetUserStatusAndUserTierPriority() {
+  // Legacy fallback when userTier is absent
   const parsed = parseGetUserStatusResponse(
     JSON.stringify({
       userStatus: {
@@ -29,30 +41,149 @@ function testParseGetUserStatus() {
   assert.strictEqual(parsed.name, "Alice");
   assert.strictEqual(parsed.plan, "Pro");
   assert.strictEqual(parsed.profilePictureUrl, "https://example.com/a.png");
+
+  // Real Free account where planStatus.planInfo misleadingly says TEAMS_TIER_PRO / "Pro",
+  // while userTier.id reports "free-tier" -> MUST resolve to "Free"!
+  const freeTierParsed = parseGetUserStatusResponse(
+    JSON.stringify({
+      userStatus: {
+        email: "freeuser@example.com",
+        name: "Free User",
+        userTier: { id: "free-tier", name: "Antigravity Free" },
+        planStatus: {
+          planInfo: {
+            planName: "Pro",
+            teamsTier: "TEAMS_TIER_PRO",
+          },
+        },
+      },
+    })
+  );
+  assert.strictEqual(freeTierParsed.plan, "Free");
+
+  // Google AI Pro & Ultra tiers
+  const proTierParsed = parseGetUserStatusResponse(
+    JSON.stringify({
+      userStatus: {
+        email: "pro@example.com",
+        userTier: { id: "g1-pro-tier", name: "Google AI Pro" },
+      },
+    })
+  );
+  assert.strictEqual(proTierParsed.plan, "Pro");
+
+  const ultraTierParsed = parseGetUserStatusResponse(
+    JSON.stringify({
+      userStatus: {
+        email: "ultra@example.com",
+        userTier: { id: "g1-ultra-tier", name: "Google AI Ultra" },
+      },
+    })
+  );
+  assert.strictEqual(ultraTierParsed.plan, "Ultra");
 }
 
-function testVaultEncryptedSwitchAndCrossCheck() {
+function testGoKeyringAndCredentialDecoders() {
+  const innerJson = JSON.stringify({
+    token: "ya29.real_agy_token",
+    auth_method: "google_oauth",
+    writer_id: "agy-desktop",
+  });
+  const goKeyringRaw = `go-keyring-base64:${Buffer.from(innerJson, "utf8").toString("base64")}`;
+  const parsed = parseSessionPayload(goKeyringRaw);
+  assert.ok(parsed);
+  assert.strictEqual(parsed.rawJson, goKeyringRaw);
+  assert.strictEqual(parsed.hasToken, true);
+  assert.strictEqual(parsed.email, null);
+
+  // Nested token structure
+  const nested = parseSessionPayload(
+    JSON.stringify({
+      state: { oauth: { refresh_token: "1//nested_refresh" }, user: { email: "nested@example.com" } },
+    })
+  );
+  assert.ok(nested);
+  assert.strictEqual(nested.hasToken, true);
+  assert.strictEqual(nested.email, "nested@example.com");
+
+  // Opaque secret accepted, empty {} rejected
+  const opaque = parseSessionPayload("opaque_token_secret_payload_12345");
+  assert.ok(opaque && opaque.hasToken === true);
+  assert.strictEqual(parseSessionPayload("{}"), null);
+  assert.strictEqual(parseSessionPayload("go-keyring-base64:"), null);
+
+  // Windows UTF-16LE & UTF-8 credential blob decoder
+  const utf16Buf = Buffer.from(goKeyringRaw, "utf16le");
+  assert.strictEqual(decodeWinCredBlob(utf16Buf), goKeyringRaw);
+  const utf8Buf = Buffer.from(goKeyringRaw, "utf8");
+  assert.strictEqual(decodeWinCredBlob(utf8Buf), goKeyringRaw);
+
+  // macOS hex output decoder
+  const hexOut = Buffer.from(goKeyringRaw, "utf8").toString("hex");
+  assert.strictEqual(decodeDarwinSecurityPasswordOutput(hexOut), goKeyringRaw);
+}
+
+function testAppStorageAgyAndJetskiKeys() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbithud-appstorage-"));
+  try {
+    const storagePath = path.join(tmpDir, "app_storage.json");
+    // Legacy-only file falls back to jetski key
+    fs.writeFileSync(
+      storagePath,
+      JSON.stringify({
+        keepMe: true,
+        [APP_STORAGE_LEGACY_EMAIL_KEY]: "legacy@example.com",
+      }),
+      "utf8"
+    );
+    assert.strictEqual(readAppStorageEmail(storagePath), "legacy@example.com");
+
+    // Writing updates agy.onboarding.lastLoginUsername and keeps existing legacy key in sync
+    assert.strictEqual(writeAppStorageEmail("modern@example.com", storagePath), true);
+    const updated = JSON.parse(fs.readFileSync(storagePath, "utf8"));
+    assert.strictEqual(updated[APP_STORAGE_PRIMARY_EMAIL_KEY], "modern@example.com");
+    assert.strictEqual(updated[APP_STORAGE_LEGACY_EMAIL_KEY], "modern@example.com");
+    assert.strictEqual(updated.keepMe, true);
+    assert.strictEqual(readAppStorageEmail(storagePath), "modern@example.com");
+
+    // Clearing removes login email keys without touching unrelated settings
+    assert.strictEqual(writeAppStorageEmail(null, storagePath), true);
+    assert.strictEqual(readAppStorageEmail(storagePath), null);
+    const afterClear = JSON.parse(fs.readFileSync(storagePath, "utf8"));
+    assert.strictEqual(afterClear.keepMe, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function testVaultEncryptedSwitchActiveFlagAndLocalClear() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbithud-vault-test-"));
   try {
     const appStoragePath = path.join(tmpDir, "app_storage.json");
     fs.writeFileSync(
       appStoragePath,
-      JSON.stringify({ otherKey: 42, "jetski.onboarding.lastLoginUsername": "init@example.com" }),
+      JSON.stringify({ otherKey: 42, [APP_STORAGE_PRIMARY_EMAIL_KEY]: "alice@example.com" }),
       "utf8"
     );
 
-    let liveCred = JSON.stringify({ token: "tok_a_1", id_token_email: "alice@example.com" });
+    const makeGoKeyring = (tok) =>
+      `go-keyring-base64:${Buffer.from(JSON.stringify({ token: tok, auth_method: "oauth" }), "utf8").toString("base64")}`;
+
+    let liveCred = makeGoKeyring("tok_a_1");
     const mockBridge = {
       readActiveCredential: () => liveCred,
       writeActiveCredential: (raw) => {
         liveCred = raw;
         return true;
       },
+      clearActiveCredential: () => {
+        liveCred = null;
+        return true;
+      },
       readAppStorageEmail: (p) => readAppStorageEmail(p),
       writeAppStorageEmail: (e, p) => writeAppStorageEmail(e, p),
     };
 
-    // Mock Electron safeStorage (base64 xor/prefix)
     const mockSafeStorage = () => ({
       isEncryptionAvailable: () => true,
       encryptString: (str) => Buffer.from(`ENC:${str}`, "utf8"),
@@ -82,8 +213,9 @@ function testVaultEncryptedSwitchAndCrossCheck() {
     const rawSessionsDisk = fs.readFileSync(sessionsPath, "utf8");
     assert.strictEqual(rawSessionsDisk.includes("tok_a_1"), false);
 
-    // Add second account
-    liveCred = JSON.stringify({ token: "tok_b_1", id_token_email: "bob@example.com" });
+    // Add second account (go-keyring payload without inline email!)
+    liveCred = makeGoKeyring("tok_b_1");
+    writeAppStorageEmail("bob@example.com", appStoragePath);
     const p2 = vault.snapshotCurrentAccount({
       label: "Personal",
       userStatus: { email: "bob@example.com", name: "Bob", plan: "Free" },
@@ -94,29 +226,149 @@ function testVaultEncryptedSwitchAndCrossCheck() {
     const fast = vault.performAtomicCredentialSwitch(p2.id);
     assert.strictEqual(fast.alreadyActive, true);
 
-    // Switch to p1 with refreshed p2 token
-    liveCred = JSON.stringify({ token: "tok_b_2", id_token_email: "bob@example.com" });
+    // Switch to p1 while p2 has a refreshed go-keyring token (no inline email, relies on app_storage!)
+    liveCred = makeGoKeyring("tok_b_2");
     const switched = vault.performAtomicCredentialSwitch(p1.id);
     assert.strictEqual(switched.alreadyActive, false);
-    assert.strictEqual(JSON.parse(liveCred).token, "tok_a_1");
+    assert.strictEqual(liveCred, makeGoKeyring("tok_a_1"));
     assert.strictEqual(readAppStorageEmail(appStoragePath), "alice@example.com");
 
-    // Preserve unrelated keys in app_storage.json
-    const appStorageObj = JSON.parse(fs.readFileSync(appStoragePath, "utf8"));
-    assert.strictEqual(appStorageObj.otherKey, 42);
+    // REGRESSION TEST: syncActiveSessionDetailed after switch MUST keep p1.isActive === true
+    // (previously object spread overwrote isActive back to false, showing Switch on BOTH accounts!)
+    const afterSync = vault.syncActiveSessionDetailed({
+      userStatus: { email: "alice@example.com", name: "Alice", plan: "Pro" },
+      syncCredentialFromOS: false,
+    });
+    const activeProfiles = afterSync.profiles.filter((p) => p.isActive);
+    assert.strictEqual(activeProfiles.length, 1);
+    assert.strictEqual(activeProfiles[0].id, p1.id);
 
-    // Cannot delete active p1
-    assert.throws(() => vault.removeProfile(p1.id), /Cannot delete currently active account/);
-
-    // Switch to p2 while liveCred was tampered with (rogue email) -> must NOT pollute p1 backup
-    liveCred = JSON.stringify({ token: "tok_rogue", id_token_email: "rogue@example.com" });
+    // Verify outgoing go-keyring backup saved tok_b_2 for p2, and rogue app_storage email does NOT pollute p1
+    liveCred = makeGoKeyring("tok_rogue");
+    writeAppStorageEmail("rogue@example.com", appStoragePath);
     vault.performAtomicCredentialSwitch(p2.id);
-    assert.strictEqual(JSON.parse(liveCred).token, "tok_b_2");
+    assert.strictEqual(liveCred, makeGoKeyring("tok_b_2"));
     vault.performAtomicCredentialSwitch(p1.id);
-    assert.strictEqual(JSON.parse(liveCred).token, "tok_a_1");
+    assert.strictEqual(liveCred, makeGoKeyring("tok_a_1"));
+
+    // Test local session clear (zero-revocation Add Account flow) & reapplyVaultSessionToActive
+    vault.clearActiveLocalSession();
+    assert.strictEqual(liveCred, null);
+    assert.strictEqual(readAppStorageEmail(appStoragePath), null);
+    assert.strictEqual(vault.listProfiles().every((p) => !p.isActive), true);
+
+    const reapplied = vault.reapplyVaultSessionToActive(p2.id);
+    assert.strictEqual(reapplied.id, p2.id);
+    assert.strictEqual(liveCred, makeGoKeyring("tok_b_2"));
+    assert.strictEqual(readAppStorageEmail(appStoragePath), "bob@example.com");
+    assert.strictEqual(vault.listProfiles().find((p) => p.id === p2.id)?.isActive, true);
+
+    // Test custom appearance persistence & sanitization
+    assert.strictEqual(ACCOUNT_ICON_PRESETS.length, 16);
+    assert.strictEqual(ACCOUNT_COLOR_PRESETS.length, 6);
+    const customized = vault.updateProfileAppearance(p2.id, {
+      label: "Rocket Account",
+      iconName: "rocket",
+      iconColor: "indigo",
+    });
+    assert.strictEqual(customized.label, "Rocket Account");
+    assert.strictEqual(customized.iconName, "rocket");
+    assert.strictEqual(customized.iconColor, "indigo");
+
+    // Invalid preset IDs sanitize cleanly to null
+    const sanitized = vault.updateProfileAppearance(p2.id, {
+      label: "   ",
+      iconName: "unknown_icon",
+      iconColor: "neon_pink",
+    });
+    assert.strictEqual(sanitized.label, "bob@example.com");
+    assert.strictEqual(sanitized.iconName, null);
+    assert.strictEqual(sanitized.iconColor, null);
+
+    // Cannot delete active p2
+    assert.throws(() => vault.removeProfile(p2.id), /Cannot delete currently active account/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+function testWorthwhilenessSortingAndResetUrgency() {
+  const nowMs = Date.now();
+  const inHours = (h) => new Date(nowMs + h * 3600_000).toISOString();
+
+  // 1. Depleted 0% Active account MUST move below ready accounts;
+  //    among ready accounts, urgent expiring Weekly quota (8h left) outranks far Weekly reset (6d left).
+  const profiles = [
+    {
+      id: "active_depleted",
+      label: "Depleted Active",
+      email: "a@example.com",
+      isActive: true,
+      fiveHourFraction: 0.0,
+      fiveHourResetTime: inHours(3),
+      weeklyFraction: 0.55,
+      weeklyResetTime: inHours(120),
+    },
+    {
+      id: "steady_ready",
+      label: "Steady Ready",
+      email: "b@example.com",
+      isActive: false,
+      fiveHourFraction: 0.72,
+      fiveHourResetTime: inHours(4),
+      weeklyFraction: 0.72,
+      weeklyResetTime: inHours(144), // 6 days left
+    },
+    {
+      id: "urgent_weekly",
+      label: "Expiring Weekly",
+      email: "c@example.com",
+      isActive: false,
+      fiveHourFraction: 0.68,
+      fiveHourResetTime: inHours(2),
+      weeklyFraction: 0.68,
+      weeklyResetTime: inHours(8), // Resets in 8h -> use before losing!
+    },
+    {
+      id: "cooldown_sooner",
+      label: "Wakes Soon",
+      email: "d@example.com",
+      isActive: false,
+      fiveHourFraction: 0.0,
+      fiveHourResetTime: inHours(0.5), // Wakes in 30m
+      weeklyFraction: 0.8,
+      weeklyResetTime: inHours(100),
+    },
+    {
+      id: "relogin_last",
+      label: "Needs Relogin",
+      email: "e@example.com",
+      isActive: false,
+      needsRelogin: true,
+      fiveHourFraction: 1.0,
+      weeklyFraction: 1.0,
+    },
+  ];
+
+  const sorted = sortProfilesByWorthwhileness(profiles, nowMs);
+  assert.deepStrictEqual(
+    sorted.map((p) => p.id),
+    [
+      "urgent_weekly",
+      "steady_ready",
+      "cooldown_sooner",
+      "active_depleted",
+      "relogin_last",
+    ]
+  );
+  assert.strictEqual(sorted[0].isRecommended, true);
+  assert.strictEqual(sorted[1].isRecommended, false);
+  assert.strictEqual(sorted[2].isRecommended, false);
+
+  // Standby candidate for Smart Switch picks the exact same #1 worthwhile account
+  const standby = AntigravityAccountVault.selectBestStandbyCandidate(profiles, nowMs);
+  assert.ok(standby);
+  assert.strictEqual(standby.id, "urgent_weekly");
 }
 
 function testResetProjectionAndStandbySelection() {
@@ -191,8 +443,11 @@ function testAlertAndBurnRateGroupReset() {
   assert.strictEqual(tracker.clearSamplesForGroupIds(["Gemini Models"], false), true);
 }
 
-testParseGetUserStatus();
-testVaultEncryptedSwitchAndCrossCheck();
+testParseGetUserStatusAndUserTierPriority();
+testGoKeyringAndCredentialDecoders();
+testAppStorageAgyAndJetskiKeys();
+testVaultEncryptedSwitchActiveFlagAndLocalClear();
+testWorthwhilenessSortingAndResetUrgency();
 testResetProjectionAndStandbySelection();
 testAlertAndBurnRateGroupReset();
 
@@ -231,6 +486,9 @@ testAlertAndBurnRateGroupReset();
       id: "refilled",
       label: "Personal",
       email: "personal@example.com",
+      iconName: "rocket",
+      iconColor: "cyan",
+      plan: "Free",
       isActive: false,
       fiveHourFraction: 0.0,
       fiveHourResetTime: expiredReset,
@@ -241,6 +499,9 @@ testAlertAndBurnRateGroupReset();
       id: "active",
       label: "Work",
       email: "work@example.com",
+      iconName: "briefcase",
+      iconColor: "emerald",
+      plan: "Pro",
       isActive: true,
       fiveHourFraction: 0.4,
       fiveHourResetTime: laterReset,
@@ -264,24 +525,30 @@ testAlertAndBurnRateGroupReset();
   assert.strictEqual(agg.formattedWeeklyPool, "1.9/4");
   assert.strictEqual(agg.formattedNextFiveHourReset, "2h 15m");
   assert.strictEqual(agg.formattedNextWeeklyReset, "3d 5h");
+  // Pure value order: refilled (100% 5h, 60% Wk => bottleneck 60%) outranks active (40% 5h, 80% Wk => bottleneck 40%)!
   assert.deepStrictEqual(
     agg.accounts.map((a) => a.id),
-    ["active", "refilled", "cooldown", "relogin"]
+    ["refilled", "active", "cooldown", "relogin"]
   );
+  assert.strictEqual(agg.accounts[0].isRecommended, true);
+  assert.strictEqual(agg.accounts[0].iconName, "rocket");
+  assert.strictEqual(agg.accounts[0].iconColor, "cyan");
+  assert.strictEqual(agg.accounts[1].isRecommended, false);
   assert.strictEqual(formatAccountUnits(2.0), "2");
   assert.strictEqual(formatAccountUnits(2.25), "2.3");
 })();
 
-// Test login-race & stale-email guard in syncActiveSessionDetailed
+// Test login-race & stale-email guard in syncActiveSessionDetailed (including go-keyring + app_storage fallback)
 (function testSyncActiveSessionLoginRace() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbithud-sync-race-"));
   try {
-    let liveCred = JSON.stringify({ token: "tok_1", id_token_email: "one@example.com" });
+    let liveCred = `go-keyring-base64:${Buffer.from(JSON.stringify({ token: "tok_1" })).toString("base64")}`;
+    let storedEmail = "one@example.com";
     const mockBridge = {
       readActiveCredential: () => liveCred,
       writeActiveCredential: (raw) => { liveCred = raw; return true; },
-      readAppStorageEmail: () => null,
-      writeAppStorageEmail: () => true,
+      readAppStorageEmail: () => storedEmail,
+      writeAppStorageEmail: (e) => { storedEmail = e; return true; },
     };
     const vault = new AntigravityAccountVault({
       indexPath: path.join(tmpDir, "accounts.json"),
@@ -292,6 +559,7 @@ testAlertAndBurnRateGroupReset();
     vault.snapshotCurrentAccount({ userStatus: { email: "one@example.com", plan: "Pro" } });
 
     const status2 = { email: "two@example.com", name: "Two", plan: "Free" };
+    // storedEmail is still "one@example.com" -> must detect stale_email even for go-keyring payload!
     const staleRes = vault.syncActiveSessionDetailed({ userStatus: status2, syncCredentialFromOS: true });
     assert.strictEqual(staleRes.savedEmailInVault, false);
     assert.strictEqual(staleRes.credentialOutcome, "stale_email");
@@ -302,7 +570,8 @@ testAlertAndBurnRateGroupReset();
     assert.strictEqual(notFoundRes.savedEmailInVault, false);
     assert.strictEqual(notFoundRes.credentialOutcome, "not_found");
 
-    liveCred = JSON.stringify({ token: "tok_2", id_token_email: "two@example.com" });
+    liveCred = `go-keyring-base64:${Buffer.from(JSON.stringify({ token: "tok_2" })).toString("base64")}`;
+    storedEmail = "two@example.com";
     const savedRes = vault.syncActiveSessionDetailed({ userStatus: status2, syncCredentialFromOS: true });
     assert.strictEqual(savedRes.savedEmailInVault, true);
     assert.strictEqual(savedRes.credentialOutcome, "saved");

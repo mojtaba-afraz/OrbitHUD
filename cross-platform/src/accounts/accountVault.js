@@ -5,6 +5,49 @@ const path = require("node:path");
 const os = require("node:os");
 const defaultBridge = require("./credentialBridge");
 
+const ACCOUNT_ICON_PRESETS = [
+  { id: "person", label: "Personal" },
+  { id: "briefcase", label: "Work" },
+  { id: "building", label: "Company" },
+  { id: "graduationcap", label: "Study" },
+  { id: "laptop", label: "Dev" },
+  { id: "terminal", label: "CLI" },
+  { id: "cpu", label: "Compute" },
+  { id: "sparkles", label: "AI" },
+  { id: "bolt", label: "Fast" },
+  { id: "flame", label: "Heavy" },
+  { id: "rocket", label: "Launch" },
+  { id: "star", label: "Primary" },
+  { id: "crown", label: "VIP" },
+  { id: "shield", label: "Backup" },
+  { id: "globe", label: "Cloud" },
+  { id: "gamecontroller", label: "Side" },
+];
+
+const ACCOUNT_COLOR_PRESETS = [
+  { id: "emerald", label: "Emerald", hex: "#3DDB94" },
+  { id: "cyan", label: "Cyan", hex: "#38BDF8" },
+  { id: "indigo", label: "Indigo", hex: "#818CF8" },
+  { id: "amber", label: "Amber", hex: "#FAB838" },
+  { id: "rose", label: "Rose", hex: "#FB7185" },
+  { id: "slate", label: "Slate", hex: "#94A3B8" },
+];
+
+const VALID_ICON_IDS = new Set(ACCOUNT_ICON_PRESETS.map((p) => p.id));
+const VALID_COLOR_IDS = new Set(ACCOUNT_COLOR_PRESETS.map((p) => p.id));
+
+function sanitizeIconName(iconName) {
+  if (typeof iconName !== "string") return null;
+  const clean = iconName.trim();
+  return VALID_ICON_IDS.has(clean) ? clean : null;
+}
+
+function sanitizeIconColor(iconColor) {
+  if (typeof iconColor !== "string") return null;
+  const clean = iconColor.trim().toLowerCase();
+  return VALID_COLOR_IDS.has(clean) ? clean : null;
+}
+
 function getDefaultIndexPath() {
   return path.join(
     os.homedir(),
@@ -122,6 +165,8 @@ function computeEffectiveProfile(profile, nowMs = Date.now()) {
 
   return {
     ...profile,
+    iconName: sanitizeIconName(profile.iconName),
+    iconColor: sanitizeIconColor(profile.iconColor),
     effectiveFiveHourFraction: fhFrac,
     effectiveFiveHourPercent: fiveHourPercent,
     fiveHourCountdownText: formatResetCountdown(profile.fiveHourResetTime, nowMs),
@@ -130,6 +175,167 @@ function computeEffectiveProfile(profile, nowMs = Date.now()) {
     weeklyCountdownText: formatResetCountdown(profile.weeklyResetTime, nowMs),
     status,
   };
+}
+
+/**
+ * Usability tier for pure worthwhileness ranking:
+ *   2 = Healthy & usable right now (!needsRelogin && 5h > 0 && weekly > 0)
+ *   1 = Cooldown / 0% quota (!needsRelogin && (5h == 0 || weekly == 0))
+ *   0 = Needs re-login
+ */
+function usabilityTier(effProfile) {
+  if (effProfile.needsRelogin) return 0;
+  if (effProfile.effectiveFiveHourPercent <= 0 || effProfile.effectiveWeeklyPercent <= 0) {
+    return 1;
+  }
+  return 2;
+}
+
+/**
+ * Returns the soonest blocking or active reset timestamp (in ms) for tie-breaking / cooldown wake-up.
+ */
+function blockingOrSoonestResetMs(effProfile, nowMs = Date.now()) {
+  const fhMs = effProfile.fiveHourResetTime ? Date.parse(effProfile.fiveHourResetTime) : NaN;
+  const wkMs = effProfile.weeklyResetTime ? Date.parse(effProfile.weeklyResetTime) : NaN;
+  const fhFuture = Number.isFinite(fhMs) && fhMs > nowMs ? fhMs : null;
+  const wkFuture = Number.isFinite(wkMs) && wkMs > nowMs ? wkMs : null;
+
+  // For cooldown (0%) accounts, determine when the account actually becomes usable again.
+  // If BOTH 5h and Weekly are 0%, the account cannot be used until the LATER of the two resets.
+  const fhDepleted = effProfile.effectiveFiveHourPercent <= 0;
+  const wkDepleted = effProfile.effectiveWeeklyPercent <= 0;
+  if (fhDepleted && wkDepleted) {
+    if (fhFuture !== null && wkFuture !== null) return Math.max(fhFuture, wkFuture);
+    return wkFuture ?? fhFuture ?? Number.POSITIVE_INFINITY;
+  }
+  if (fhDepleted) {
+    return fhFuture ?? wkFuture ?? Number.POSITIVE_INFINITY;
+  }
+  if (wkDepleted) {
+    return wkFuture ?? fhFuture ?? Number.POSITIVE_INFINITY;
+  }
+
+  // For healthy usable accounts, return soonest upcoming reset window
+  if (fhFuture !== null && wkFuture !== null) return Math.min(fhFuture, wkFuture);
+  return fhFuture ?? wkFuture ?? Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Worthwhileness score ("الان به صرفه‌تره از کدوم اکانت استفاده کنم") for Tier-2 usable accounts:
+ * Combines bottleneck usable quota min(5h, Weekly) with reset-window urgency so quota that is
+ * about to reset (Weekly within 72h/24h or active 5h window) gets consumed before expiring.
+ * No Free vs Pro tier discrimination.
+ */
+function worthwhilenessScore(effProfile, nowMs = Date.now()) {
+  if (usabilityTier(effProfile) < 2) return -1;
+
+  const fhPct = effProfile.effectiveFiveHourPercent;
+  const wkPct = effProfile.effectiveWeeklyPercent;
+  const usablePct = Math.min(fhPct, wkPct);
+  const usableScale = usablePct / 100;
+
+  let weeklyUrgencyBonus = 0;
+  if (effProfile.weeklyResetTime) {
+    const wkMs = Date.parse(effProfile.weeklyResetTime);
+    if (Number.isFinite(wkMs) && wkMs > nowMs) {
+      const hoursLeft = (wkMs - nowMs) / 3600000;
+      if (hoursLeft <= 72) {
+        // 0..18 pts across 72h window
+        weeklyUrgencyBonus += ((72 - hoursLeft) / 72) * 18;
+      }
+      if (hoursLeft <= 24) {
+        // Extra 0..28 pts in the final 24h before weekly reset
+        weeklyUrgencyBonus += ((24 - hoursLeft) / 24) * 28;
+      }
+    }
+  }
+  weeklyUrgencyBonus *= usableScale;
+
+  let fiveHourUrgencyBonus = 0;
+  if (fhPct < 100 && effProfile.fiveHourResetTime) {
+    const fhMs = Date.parse(effProfile.fiveHourResetTime);
+    if (Number.isFinite(fhMs) && fhMs > nowMs) {
+      const hoursLeft = (fhMs - nowMs) / 3600000;
+      if (hoursLeft <= 5) {
+        fiveHourUrgencyBonus = ((5 - hoursLeft) / 5) * 14 * usableScale;
+      }
+    }
+  }
+
+  const reserveBonus = Math.max(fhPct, wkPct) * 0.08;
+  return usablePct + weeklyUrgencyBonus + fiveHourUrgencyBonus + reserveBonus;
+}
+
+function compareProfilesForCurrentUse(a, b, nowMs = Date.now()) {
+  const tierA = usabilityTier(a);
+  const tierB = usabilityTier(b);
+  if (tierA !== tierB) {
+    return tierB - tierA; // Higher tier first (2 > 1 > 0)
+  }
+
+  if (tierA === 2) {
+    const scoreA = worthwhilenessScore(a, nowMs);
+    const scoreB = worthwhilenessScore(b, nowMs);
+    if (Math.abs(scoreA - scoreB) > 0.5) {
+      return scoreB - scoreA;
+    }
+    // Avoid needless churn if current Active account is within 0.5 pts of tied candidate
+    if (Boolean(a.isActive) !== Boolean(b.isActive)) {
+      return a.isActive ? -1 : 1;
+    }
+    const resetA = blockingOrSoonestResetMs(a, nowMs);
+    const resetB = blockingOrSoonestResetMs(b, nowMs);
+    if (resetA !== resetB) {
+      return resetA - resetB;
+    }
+  } else if (tierA === 1) {
+    // Cooldown accounts: soonest blocking reset wakes up first
+    const resetA = blockingOrSoonestResetMs(a, nowMs);
+    const resetB = blockingOrSoonestResetMs(b, nowMs);
+    if (resetA !== resetB) {
+      return resetA - resetB;
+    }
+    const maxA = Math.max(a.effectiveFiveHourPercent, a.effectiveWeeklyPercent);
+    const maxB = Math.max(b.effectiveFiveHourPercent, b.effectiveWeeklyPercent);
+    if (maxA !== maxB) {
+      return maxB - maxA;
+    }
+  }
+
+  const addedA = a.addedAt ? Date.parse(a.addedAt) : 0;
+  const addedB = b.addedAt ? Date.parse(b.addedAt) : 0;
+  if (Number.isFinite(addedA) && Number.isFinite(addedB) && addedA !== addedB) {
+    return addedA - addedB;
+  }
+  return String(a.label || a.email || "").localeCompare(
+    String(b.label || b.email || ""),
+    undefined,
+    { sensitivity: "base" }
+  );
+}
+
+/**
+ * Pure value-sorted effective profiles (Active is NOT pinned to row #1 if depleted),
+ * tagging the #1 Tier-2 usable account with `isRecommended = true` (`Best` badge).
+ */
+function sortProfilesByWorthwhileness(profiles, nowMs = Date.now()) {
+  if (!Array.isArray(profiles) || profiles.length === 0) return [];
+  const effective = profiles.map((p) => computeEffectiveProfile(p, nowMs));
+  effective.sort((a, b) => compareProfilesForCurrentUse(a, b, nowMs));
+
+  let recommendedAssigned = false;
+  return effective.map((p) => {
+    const tier = usabilityTier(p);
+    const score = tier === 2 ? Math.round(worthwhilenessScore(p, nowMs) * 10) / 10 : 0;
+    const isRecommended = !recommendedAssigned && tier === 2;
+    if (isRecommended) recommendedAssigned = true;
+    return {
+      ...p,
+      usabilityTier: tier,
+      worthwhilenessScore: score,
+      isRecommended,
+    };
+  });
 }
 
 class AntigravityAccountVault {
@@ -233,7 +439,7 @@ class AntigravityAccountVault {
   }
 
   listProfiles(nowMs = Date.now()) {
-    return this._readIndex().map((p) => computeEffectiveProfile(p, nowMs));
+    return sortProfilesByWorthwhileness(this._readIndex(), nowMs);
   }
 
   snapshotCurrentAccount({ label = null, userStatus = null, quotaGroups = [], nowMs = Date.now() } = {}) {
@@ -277,6 +483,8 @@ class AntigravityAccountVault {
             name: userStatus?.name || "",
             plan: userStatus?.plan || "Free",
             profilePictureUrl: userStatus?.profilePictureUrl || "",
+            iconName: null,
+            iconColor: null,
             isActive: true,
             fiveHourFraction: 1.0,
             fiveHourResetTime: null,
@@ -326,6 +534,8 @@ class AntigravityAccountVault {
     let email = (userStatus?.email || "").trim();
     let livePayload = null;
     let credentialOutcome = "skipped";
+    const appStorageEmail =
+      this.credentialBridge.readAppStorageEmail(this.appStoragePath) || "";
 
     if (syncCredentialFromOS || !email) {
       try {
@@ -333,17 +543,21 @@ class AntigravityAccountVault {
         const parsed = defaultBridge.parseSessionPayload(rawCred);
         if (!parsed) {
           credentialOutcome = "not_found";
-        } else if (
-          email &&
-          parsed.email &&
-          parsed.email.toLowerCase() !== email.toLowerCase()
-        ) {
-          // OS credential still holds previous account's token; do not pollute
-          credentialOutcome = "stale_email";
         } else {
-          livePayload = parsed;
-          if (!email && parsed.email) {
-            email = parsed.email;
+          const osStoredEmail = (parsed.email || appStorageEmail || "").trim();
+          if (
+            email &&
+            osStoredEmail &&
+            osStoredEmail.toLowerCase() !== email.toLowerCase()
+          ) {
+            // OS credential / app_storage belongs to a different account than live LS email;
+            // do not overwrite vault token with mismatched session.
+            credentialOutcome = "stale_email";
+          } else {
+            livePayload = parsed;
+            if (!email && osStoredEmail) {
+              email = osStoredEmail;
+            }
           }
         }
       } catch {
@@ -352,7 +566,7 @@ class AntigravityAccountVault {
     }
 
     if (!email) {
-      email = this.credentialBridge.readAppStorageEmail(this.appStoragePath) || "";
+      email = appStorageEmail;
     }
     if (!email) {
       return {
@@ -383,6 +597,7 @@ class AntigravityAccountVault {
         updated.lastQuotaCheck = new Date(nowMs).toISOString();
       }
       updated.needsRelogin = false;
+      updated.isActive = true;
 
       for (let i = 0; i < index.length; i++) {
         index[i].isActive = i === existingIdx;
@@ -404,6 +619,8 @@ class AntigravityAccountVault {
         name: userStatus?.name || "",
         plan: userStatus?.plan || "Free",
         profilePictureUrl: userStatus?.profilePictureUrl || "",
+        iconName: null,
+        iconColor: null,
         isActive: true,
         fiveHourFraction: quota.fiveHourFraction ?? 1.0,
         fiveHourResetTime: quota.fiveHourResetTime,
@@ -451,6 +668,26 @@ class AntigravityAccountVault {
     return computeEffectiveProfile(target);
   }
 
+  updateProfileAppearance(id, { label, iconName, iconColor } = {}) {
+    const index = this._readIndex();
+    const target = index.find((p) => p.id === id);
+    if (!target) return null;
+
+    if (typeof label === "string") {
+      const cleanLabel = label.trim();
+      target.label = cleanLabel || target.email;
+    }
+    if (iconName !== undefined) {
+      target.iconName = sanitizeIconName(iconName);
+    }
+    if (iconColor !== undefined) {
+      target.iconColor = sanitizeIconColor(iconColor);
+    }
+
+    this._writeIndex(index);
+    return computeEffectiveProfile(target);
+  }
+
   removeProfile(id) {
     const index = this._readIndex();
     const target = index.find((p) => p.id === id);
@@ -481,22 +718,31 @@ class AntigravityAccountVault {
       return { profile: computeEffectiveProfile(targetProfile), alreadyActive: true };
     }
 
-    // 1. Outgoing backup with strict email cross-check
-    if (currentActive) {
-      try {
-        const liveRaw = this.credentialBridge.readActiveCredential();
-        const livePayload = defaultBridge.parseSessionPayload(liveRaw);
-        if (
-          livePayload &&
-          livePayload.email &&
-          currentActive.email &&
-          livePayload.email.toLowerCase() === currentActive.email.toLowerCase()
-        ) {
-          this._writeVaultSession(currentActive.id, livePayload.rawJson);
+    // 1. Outgoing backup with email cross-check (supporting go-keyring payloads via app_storage fallback)
+    try {
+      const liveRaw = this.credentialBridge.readActiveCredential();
+      const livePayload = defaultBridge.parseSessionPayload(liveRaw);
+      if (livePayload && livePayload.hasToken) {
+        const outgoingEmail = (
+          livePayload.email ||
+          this.credentialBridge.readAppStorageEmail(this.appStoragePath) ||
+          ""
+        ).trim();
+        let outgoingOwner = null;
+        if (outgoingEmail) {
+          outgoingOwner =
+            index.find(
+              (p) => p.email && p.email.toLowerCase() === outgoingEmail.toLowerCase()
+            ) || null;
+        } else if (currentActive && currentActive.id !== targetId) {
+          outgoingOwner = currentActive;
         }
-      } catch {
-        // non-fatal
+        if (outgoingOwner && outgoingOwner.id !== targetId) {
+          this._writeVaultSession(outgoingOwner.id, livePayload.rawJson);
+        }
       }
+    } catch {
+      // non-fatal
     }
 
     // 2. Load & validate target session
@@ -519,7 +765,8 @@ class AntigravityAccountVault {
       this.appStoragePath
     );
 
-    // 5. Flip active flags
+    // 5. Flip active flags and clear stale needsRelogin on target
+    index[targetIdx].needsRelogin = false;
     for (let i = 0; i < index.length; i++) {
       index[i].isActive = i === targetIdx;
     }
@@ -531,27 +778,74 @@ class AntigravityAccountVault {
     };
   }
 
+  /**
+   * Re-writes the stored vault session for `targetId` into the active OS keyring
+   * and `app_storage.json` while Antigravity is closed (preventing shutdown flush overwrite).
+   */
+  reapplyVaultSessionToActive(targetId) {
+    const index = this._readIndex();
+    const targetIdx = index.findIndex((p) => p.id === targetId);
+    if (targetIdx === -1) {
+      throw new Error("Target account profile not found in vault.");
+    }
+    const targetRaw = this._readVaultSession(targetId);
+    const targetPayload = defaultBridge.parseSessionPayload(targetRaw);
+    if (!targetPayload || !targetPayload.hasToken) {
+      throw new Error("Saved session for this account is missing or corrupted.");
+    }
+
+    this.credentialBridge.writeActiveCredential(targetPayload.rawJson);
+    this.credentialBridge.writeAppStorageEmail(
+      index[targetIdx].email,
+      this.appStoragePath
+    );
+
+    index[targetIdx].needsRelogin = false;
+    for (let i = 0; i < index.length; i++) {
+      index[i].isActive = i === targetIdx;
+    }
+    this._writeIndex(index);
+    return computeEffectiveProfile(index[targetIdx]);
+  }
+
+  /**
+   * Clears the active OS credential and `app_storage.json` username locally
+   * WITHOUT calling server-side AuthLogout (preserving Google OAuth refresh tokens in vault).
+   */
+  clearActiveLocalSession() {
+    if (typeof this.credentialBridge.clearActiveCredential === "function") {
+      this.credentialBridge.clearActiveCredential();
+    }
+    this.credentialBridge.writeAppStorageEmail(null, this.appStoragePath);
+
+    const index = this._readIndex();
+    let changed = false;
+    for (const p of index) {
+      if (p.isActive) {
+        p.isActive = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this._writeIndex(index);
+    }
+    return true;
+  }
+
   static selectBestStandbyCandidate(
     profiles,
     nowMs = Date.now(),
     { minFiveHourPercent = 15, minWeeklyPercent = 10 } = {}
   ) {
-    const candidates = (profiles || [])
-      .map((p) => computeEffectiveProfile(p, nowMs))
-      .filter(
-        (p) =>
-          !p.isActive &&
-          !p.needsRelogin &&
-          p.status === "ready" &&
-          p.effectiveFiveHourPercent > minFiveHourPercent &&
-          p.effectiveWeeklyPercent > minWeeklyPercent
-      )
-      .sort((a, b) => {
-        if (b.effectiveFiveHourPercent !== a.effectiveFiveHourPercent) {
-          return b.effectiveFiveHourPercent - a.effectiveFiveHourPercent;
-        }
-        return b.effectiveWeeklyPercent - a.effectiveWeeklyPercent;
-      });
+    const sorted = sortProfilesByWorthwhileness(profiles || [], nowMs);
+    const candidates = sorted.filter(
+      (p) =>
+        !p.isActive &&
+        !p.needsRelogin &&
+        p.status === "ready" &&
+        p.effectiveFiveHourPercent > minFiveHourPercent &&
+        p.effectiveWeeklyPercent > minWeeklyPercent
+    );
     return candidates[0] || null;
   }
 }
@@ -585,7 +879,8 @@ function computeAggregatedAccountsUsage(profiles, nowMs = Date.now()) {
     return null;
   }
 
-  const totalAccounts = profiles.length;
+  const sortedProfiles = sortProfilesByWorthwhileness(profiles, nowMs);
+  const totalAccounts = sortedProfiles.length;
   let activeCount = 0;
   let readyCount = 0;
   let cooldownCount = 0;
@@ -597,8 +892,7 @@ function computeAggregatedAccountsUsage(profiles, nowMs = Date.now()) {
   let nextWeeklyResetMs = null;
   const accounts = [];
 
-  for (const rawProfile of profiles) {
-    const eff = computeEffectiveProfile(rawProfile, nowMs);
+  for (const eff of sortedProfiles) {
     const status = eff.status;
     if (status === "active") activeCount += 1;
     else if (status === "ready") readyCount += 1;
@@ -640,13 +934,21 @@ function computeAggregatedAccountsUsage(profiles, nowMs = Date.now()) {
       eff.effectiveFiveHourFraction < 1
         ? formatCompactResetDuration(eff.fiveHourResetTime, nowMs)
         : null;
+    const weeklyShortReset =
+      eff.effectiveWeeklyFraction < 1
+        ? formatCompactResetDuration(eff.weeklyResetTime, nowMs)
+        : null;
 
     accounts.push({
       id: eff.id,
       label: eff.label,
       email: eff.email,
       plan: eff.plan || "Free",
+      iconName: eff.iconName || null,
+      iconColor: eff.iconColor || null,
       isActive: Boolean(eff.isActive),
+      isRecommended: Boolean(eff.isRecommended),
+      worthwhilenessScore: eff.worthwhilenessScore || 0,
       status,
       fiveHourFraction: eff.effectiveFiveHourFraction,
       fiveHourPercent: eff.effectiveFiveHourPercent,
@@ -654,24 +956,9 @@ function computeAggregatedAccountsUsage(profiles, nowMs = Date.now()) {
       weeklyPercent: eff.effectiveWeeklyPercent,
       fiveHourResetCountdown: eff.fiveHourCountdownText,
       fiveHourShortReset: shortReset,
+      weeklyShortReset,
     });
   }
-
-  accounts.sort((a, b) => {
-    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-    const aRelogin = a.status === "needs_relogin";
-    const bRelogin = b.status === "needs_relogin";
-    if (aRelogin !== bRelogin) return aRelogin ? 1 : -1;
-    if (a.fiveHourPercent !== b.fiveHourPercent) {
-      return b.fiveHourPercent - a.fiveHourPercent;
-    }
-    if (a.weeklyPercent !== b.weeklyPercent) {
-      return b.weeklyPercent - a.weeklyPercent;
-    }
-    return String(a.label || "").localeCompare(String(b.label || ""), undefined, {
-      sensitivity: "base",
-    });
-  });
 
   const fhAvgFrac = Math.min(Math.max(fiveHourRemainingSum / totalAccounts, 0), 1);
   const wkAvgFrac = Math.min(Math.max(weeklyRemainingSum / totalAccounts, 0), 1);
@@ -707,8 +994,13 @@ function computeAggregatedAccountsUsage(profiles, nowMs = Date.now()) {
 }
 
 module.exports = {
+  ACCOUNT_ICON_PRESETS,
+  ACCOUNT_COLOR_PRESETS,
   AntigravityAccountVault,
   computeEffectiveProfile,
+  usabilityTier,
+  worthwhilenessScore,
+  sortProfilesByWorthwhileness,
   extractDualQuota,
   formatResetCountdown,
   computeAggregatedAccountsUsage,

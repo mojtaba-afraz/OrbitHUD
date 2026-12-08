@@ -59,14 +59,16 @@ const {
   resolveTheme,
 } = require("./themes");
 const {
+  ACCOUNT_ICON_PRESETS,
+  ACCOUNT_COLOR_PRESETS,
   AntigravityAccountVault,
   computeAggregatedAccountsUsage,
 } = require("./accounts/accountVault");
 const { reloadActiveAntigravityWindow } = require("./accounts/cdpReloader");
+const { restartAntigravityApp } = require("./accounts/appLifecycle");
 const {
   fetchUserStatus,
   requestLanguageServerRestart,
-  requestAuthLogout,
   clearCachedConnection: clearAgyCachedConnection,
 } = require("./quotaFetcher");
 
@@ -162,7 +164,9 @@ let accountRuntime = {
   savedAccounts: [],
   activeUserStatus: null,
   isSwitching: false,
+  isRestarting: false,
   isAwaitingNewLogin: false,
+  pendingRestartAction: null,
   newAccountRetryCount: 0,
   newAccountRetryTimer: null,
   notice: null,
@@ -209,8 +213,8 @@ function resetAntigravityAlertAndBurnRateState() {
 }
 
 async function performAccountSwitch(targetId) {
-  if (accountRuntime.isSwitching) {
-    return { ok: false, error: "An account switch is already in progress." };
+  if (accountRuntime.isSwitching || accountRuntime.isRestarting) {
+    return { ok: false, error: "An account switch or restart is already in progress." };
   }
   accountRuntime.isSwitching = true;
   accountRuntime.error = null;
@@ -223,7 +227,7 @@ async function performAccountSwitch(targetId) {
     accountRuntime.suggestedTarget = null;
     accountRuntime.dismissedSuggestionKey = null;
 
-    if (res.alreadyActive) {
+    if (res.alreadyActive && !accountRuntime.pendingRestartAction) {
       accountRuntime.notice = `${res.profile.label} is already active.`;
       sendStateToRenderer();
       updateTrayMenu();
@@ -232,32 +236,57 @@ async function performAccountSwitch(targetId) {
 
     resetAntigravityAlertAndBurnRateState();
     accountRuntime.isAwaitingNewLogin = false;
-    accountRuntime.activeUserStatus = {
-      email: res.profile.email,
-      name: res.profile.name,
-      plan: res.profile.plan,
-      profilePictureUrl: res.profile.profilePictureUrl,
-    };
+    accountRuntime.pendingRestartAction = null;
 
     await requestLanguageServerRestart();
     await new Promise((r) => setTimeout(r, 300));
     const reloadedViaCDP = await reloadActiveAntigravityWindow();
     clearAgyCachedConnection();
 
+    let liveEmail = "";
     for (let attempt = 0; attempt < 4; attempt++) {
       await new Promise((r) => setTimeout(r, attempt === 0 ? 500 : 900));
       await refreshQuota(false);
-      if (state.lastQuotaData?.providerStatuses?.antigravity?.status === "connected") {
+      liveEmail = (accountRuntime.activeUserStatus?.email || "").trim();
+      if (
+        liveEmail &&
+        res.profile.email &&
+        liveEmail.toLowerCase() === res.profile.email.toLowerCase()
+      ) {
         break;
       }
     }
 
-    accountRuntime.notice = reloadedViaCDP
-      ? `Switched to ${res.profile.label}`
-      : `Switched to ${res.profile.label}. Reload Antigravity if its UI still shows the previous account.`;
+    const adoptedLive =
+      Boolean(liveEmail) &&
+      Boolean(res.profile.email) &&
+      liveEmail.toLowerCase() === res.profile.email.toLowerCase();
+
+    if (adoptedLive) {
+      accountRuntime.pendingRestartAction = null;
+      accountRuntime.notice = `Switched to ${res.profile.label}`;
+    } else {
+      // Antigravity Desktop still has the previous account session cached in RAM.
+      // Re-assert target active flag in vault and prompt 1-click graceful restart.
+      accountVault.reapplyVaultSessionToActive(res.profile.id);
+      accountRuntime.savedAccounts = loadSavedAccountsSafe();
+      accountRuntime.pendingRestartAction = {
+        type: "switch",
+        profileId: res.profile.id,
+        label: res.profile.label || res.profile.email,
+        email: res.profile.email,
+      };
+      accountRuntime.notice = `Credentials ready for ${res.profile.label}. Restart Antigravity to finish switching.`;
+    }
+
     sendStateToRenderer();
     updateTrayMenu();
-    return { ok: true, profile: res.profile, reloadedViaCDP };
+    return {
+      ok: true,
+      profile: res.profile,
+      reloadedViaCDP,
+      requiresRestart: !adoptedLive,
+    };
   } catch (err) {
     accountRuntime.savedAccounts = loadSavedAccountsSafe();
     accountRuntime.error = err?.message || "Failed to switch account.";
@@ -269,12 +298,82 @@ async function performAccountSwitch(targetId) {
   }
 }
 
+async function restartAntigravityToApplyPendingAction() {
+  if (accountRuntime.isRestarting || accountRuntime.isSwitching) {
+    return { ok: false, error: "An operation is already in progress." };
+  }
+  const pending = accountRuntime.pendingRestartAction;
+  accountRuntime.isRestarting = true;
+  accountRuntime.error = null;
+  sendStateToRenderer();
+
+  try {
+    const result = await restartAntigravityApp({
+      timeoutMs: 8000,
+      betweenQuitAndRelaunch: async () => {
+        if (pending && pending.type === "switch" && pending.profileId) {
+          accountVault.reapplyVaultSessionToActive(pending.profileId);
+        } else if (pending && pending.type === "add") {
+          accountVault.clearActiveLocalSession();
+        }
+      },
+    });
+
+    accountRuntime.savedAccounts = loadSavedAccountsSafe();
+    clearAgyCachedConnection();
+
+    if (!result.ok) {
+      accountRuntime.error =
+        result.error || "Could not restart Antigravity automatically.";
+      sendStateToRenderer();
+      return { ok: false, error: accountRuntime.error };
+    }
+
+    if (pending?.type === "switch") {
+      accountRuntime.pendingRestartAction = null;
+      accountRuntime.notice = result.relaunched
+        ? `Restarted Antigravity into ${pending.label}.`
+        : result.warning || `Credentials applied for ${pending.label}. Open Antigravity to continue.`;
+    } else if (pending?.type === "add") {
+      accountRuntime.pendingRestartAction = null;
+      accountRuntime.notice = result.relaunched
+        ? "Antigravity restarted for new sign-in. Sign in with your next Google account — OrbitHUD will save it automatically."
+        : result.warning || "Local session cleared. Open Antigravity and sign in with your next account.";
+    }
+
+    sendStateToRenderer();
+    updateTrayMenu();
+
+    // Poll quota once Antigravity boots back up
+    setTimeout(async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise((r) => setTimeout(r, 1400));
+        await refreshQuota(true);
+        if (state.lastQuotaData?.providerStatuses?.antigravity?.status === "connected") {
+          break;
+        }
+      }
+    }, 1500);
+
+    return { ok: true, relaunched: result.relaunched };
+  } catch (err) {
+    accountRuntime.error = err?.message || "Failed to restart Antigravity.";
+    sendStateToRenderer();
+    return { ok: false, error: accountRuntime.error };
+  } finally {
+    accountRuntime.isRestarting = false;
+    sendStateToRenderer();
+  }
+}
+
 function evaluateSmartAccountSwitch(nowMs = Date.now()) {
   if (
     !state.accountSwitcherEnabled ||
     state.accountSwitchMode === "off" ||
     accountRuntime.isSwitching ||
-    accountRuntime.isAwaitingNewLogin
+    accountRuntime.isRestarting ||
+    accountRuntime.isAwaitingNewLogin ||
+    accountRuntime.pendingRestartAction !== null
   ) {
     accountRuntime.suggestedTarget = null;
     return;
@@ -756,7 +855,15 @@ function buildSettingsSnapshot(requestedTab = null) {
     accountSwitchMode: state.accountSwitchMode || "off",
     accountSwitchThresholdPercent: state.accountSwitchThresholdPercent || 5,
     savedAccounts: state.accountSwitcherEnabled ? accountRuntime.savedAccounts : [],
+    bestAccountId:
+      state.accountSwitcherEnabled
+        ? accountRuntime.savedAccounts.find((p) => p.isRecommended)?.id || null
+        : null,
+    accountIconPresets: ACCOUNT_ICON_PRESETS,
+    accountColorPresets: ACCOUNT_COLOR_PRESETS,
     isSwitchingAccount: accountRuntime.isSwitching,
+    isRestartingAntigravity: accountRuntime.isRestarting,
+    pendingRestartAction: accountRuntime.pendingRestartAction,
     isAwaitingNewAccountLogin: accountRuntime.isAwaitingNewLogin,
     accountSwitcherNotice: accountRuntime.notice,
     accountSwitcherError: accountRuntime.error,
@@ -792,10 +899,17 @@ function sendStateToRenderer() {
         activeAccount: state.accountSwitcherEnabled
           ? accountRuntime.savedAccounts.find((p) => p.isActive) || null
           : null,
+        bestAccountId: state.accountSwitcherEnabled
+          ? accountRuntime.savedAccounts.find((p) => p.isRecommended)?.id || null
+          : null,
         accountCount: state.accountSwitcherEnabled
           ? accountRuntime.savedAccounts.length
           : 0,
         isSwitching: accountRuntime.isSwitching,
+        isRestarting: accountRuntime.isRestarting,
+        pendingRestartAction: state.accountSwitcherEnabled
+          ? accountRuntime.pendingRestartAction
+          : null,
         suggestedTarget: state.accountSwitcherEnabled
           ? accountRuntime.suggestedTarget
           : null,
@@ -1099,54 +1213,103 @@ async function refreshQuota(force = false) {
               if (userStatus) {
                 accountRuntime.activeUserStatus = userStatus;
               }
+              const pendingSwitch =
+                accountRuntime.pendingRestartAction?.type === "switch"
+                  ? accountRuntime.pendingRestartAction
+                  : null;
+              if (
+                pendingSwitch &&
+                newEmail &&
+                pendingSwitch.email &&
+                newEmail.toLowerCase() === pendingSwitch.email.toLowerCase()
+              ) {
+                accountRuntime.pendingRestartAction = null;
+                accountRuntime.notice = `Switched to ${pendingSwitch.label}`;
+              }
+
+              const stillPendingDifferentSwitch =
+                accountRuntime.pendingRestartAction?.type === "switch" &&
+                newEmail &&
+                accountRuntime.pendingRestartAction.email &&
+                newEmail.toLowerCase() !==
+                  accountRuntime.pendingRestartAction.email.toLowerCase();
+
               const agyGroups = (merged.groups || []).filter(
                 (g) => !g.providerId || g.providerId === "antigravity"
               );
-              const syncRes = accountVault.syncActiveSessionDetailed({
-                userStatus,
-                quotaGroups: agyGroups,
-                syncCredentialFromOS:
-                  emailChanged ||
-                  accountRuntime.isAwaitingNewLogin ||
-                  accountRuntime.savedAccounts.length === 0 ||
-                  !activeEmailInVault ||
-                  nextForce,
-                nowMs: Date.now(),
-              });
-              accountRuntime.savedAccounts = syncRes.profiles;
+              if (!stillPendingDifferentSwitch && accountRuntime.pendingRestartAction?.type !== "add") {
+                const syncRes = accountVault.syncActiveSessionDetailed({
+                  userStatus,
+                  quotaGroups: agyGroups,
+                  syncCredentialFromOS:
+                    emailChanged ||
+                    accountRuntime.isAwaitingNewLogin ||
+                    accountRuntime.savedAccounts.length === 0 ||
+                    !activeEmailInVault ||
+                    nextForce,
+                  nowMs: Date.now(),
+                });
+                accountRuntime.savedAccounts = syncRes.profiles;
 
-              if (
-                accountRuntime.isAwaitingNewLogin &&
+                if (
+                  accountRuntime.isAwaitingNewLogin &&
+                  newEmail &&
+                  (emailChanged || !activeEmailInVault)
+                ) {
+                  if (syncRes.savedEmailInVault) {
+                    if (accountRuntime.newAccountRetryTimer) {
+                      clearTimeout(accountRuntime.newAccountRetryTimer);
+                      accountRuntime.newAccountRetryTimer = null;
+                    }
+                    accountRuntime.newAccountRetryCount = 0;
+                    accountRuntime.isAwaitingNewLogin = false;
+                    accountRuntime.pendingRestartAction = null;
+                    accountRuntime.error = null;
+                    accountRuntime.notice = `Detected & saved new account: ${newEmail}`;
+                  } else {
+                    accountRuntime.notice = `Signed in as ${newEmail} — waiting for OS credential...`;
+                    scheduleNewAccountCredentialRetry();
+                  }
+                } else if (
+                  !accountRuntime.isAwaitingNewLogin &&
+                  !activeEmailInVault &&
+                  syncRes.savedEmailInVault &&
+                  newEmail
+                ) {
+                  accountRuntime.notice = `Detected & saved account: ${newEmail}`;
+                }
+              } else if (
+                accountRuntime.pendingRestartAction?.type === "add" &&
                 newEmail &&
                 (emailChanged || !activeEmailInVault)
               ) {
+                // User manually restarted and signed in with a brand-new account!
+                const syncRes = accountVault.syncActiveSessionDetailed({
+                  userStatus,
+                  quotaGroups: agyGroups,
+                  syncCredentialFromOS: true,
+                  nowMs: Date.now(),
+                });
+                accountRuntime.savedAccounts = syncRes.profiles;
                 if (syncRes.savedEmailInVault) {
-                  if (accountRuntime.newAccountRetryTimer) {
-                    clearTimeout(accountRuntime.newAccountRetryTimer);
-                    accountRuntime.newAccountRetryTimer = null;
-                  }
-                  accountRuntime.newAccountRetryCount = 0;
                   accountRuntime.isAwaitingNewLogin = false;
+                  accountRuntime.pendingRestartAction = null;
                   accountRuntime.error = null;
                   accountRuntime.notice = `Detected & saved new account: ${newEmail}`;
-                } else {
-                  accountRuntime.notice = `Signed in as ${newEmail} — waiting for OS credential...`;
-                  scheduleNewAccountCredentialRetry();
                 }
-              } else if (
-                !accountRuntime.isAwaitingNewLogin &&
-                !activeEmailInVault &&
-                syncRes.savedEmailInVault &&
-                newEmail
-              ) {
-                accountRuntime.notice = `Detected & saved account: ${newEmail}`;
               }
               evaluateSmartAccountSwitch(Date.now());
             }
           } else if (agyStatus === "auth_required") {
             // Immediately clear previous account's Antigravity groups on logout
             consecutiveAgyDisconnects = 0;
-            if (state.accountSwitcherEnabled && !accountRuntime.isAwaitingNewLogin) {
+            if (
+              state.accountSwitcherEnabled &&
+              !accountRuntime.isSwitching &&
+              !accountRuntime.isRestarting &&
+              !accountRuntime.isAwaitingNewLogin &&
+              accountRuntime.pendingRestartAction === null
+            ) {
               accountVault.markActiveNeedsRelogin();
               accountRuntime.savedAccounts = loadSavedAccountsSafe();
             }
@@ -1981,7 +2144,9 @@ ipcMain.handle("accounts:switch", async (_event, id) => {
 });
 
 ipcMain.handle("accounts:add", async () => {
-  if (accountRuntime.isSwitching) return { ok: false, error: "Switch in progress" };
+  if (accountRuntime.isSwitching || accountRuntime.isRestarting) {
+    return { ok: false, error: "Switch or restart in progress" };
+  }
   accountRuntime.error = null;
   accountRuntime.notice = null;
   try {
@@ -1990,25 +2155,38 @@ ipcMain.handle("accounts:add", async () => {
       (g) => !g.providerId || g.providerId === "antigravity"
     );
     accountVault.snapshotCurrentAccount({ userStatus, quotaGroups: agyGroups });
-    accountRuntime.savedAccounts = loadSavedAccountsSafe();
   } catch (err) {
-    accountRuntime.error = `Could not back up current account before logout: ${err?.message || err}`;
+    // Allow continuing if current account is already disconnected/signed-out and vault already has accounts
+    if (accountVault.listProfiles().length === 0) {
+      accountRuntime.error = `Could not back up current account before adding new account: ${err?.message || err}`;
+      sendStateToRenderer();
+      return { ok: false, error: accountRuntime.error };
+    }
+  }
+
+  // IMPORTANT: Clear ONLY local OS keyring & app_storage username — NEVER call requestAuthLogout(),
+  // because server-side AuthLogout revokes Google's OAuth refresh token for the backed-up account!
+  try {
+    accountVault.clearActiveLocalSession();
+  } catch (err) {
+    accountRuntime.error = `Could not clear local session: ${err?.message || err}`;
     sendStateToRenderer();
     return { ok: false, error: accountRuntime.error };
   }
-  const loggedOut = await requestAuthLogout();
-  await reloadActiveAntigravityWindow();
+
+  accountRuntime.savedAccounts = loadSavedAccountsSafe();
   if (accountRuntime.newAccountRetryTimer) {
     clearTimeout(accountRuntime.newAccountRetryTimer);
     accountRuntime.newAccountRetryTimer = null;
   }
   accountRuntime.newAccountRetryCount = 0;
   accountRuntime.isAwaitingNewLogin = true;
-  accountRuntime.notice = loggedOut
-    ? "Signed out of Antigravity. Sign in with your next Google account — OrbitHUD will save it automatically."
-    : "Current account backed up. Sign out and sign in with your next account inside Antigravity — OrbitHUD will save it automatically.";
+  accountRuntime.pendingRestartAction = { type: "add" };
+  accountRuntime.notice =
+    "Current account safely backed up (token preserved). Click 'Restart Antigravity' to open a fresh sign-in screen for your next Google account.";
   sendStateToRenderer();
-  return { ok: true };
+  updateTrayMenu();
+  return { ok: true, requiresRestart: true };
 });
 
 ipcMain.handle("accounts:cancel-add", () => {
@@ -2018,13 +2196,32 @@ ipcMain.handle("accounts:cancel-add", () => {
   }
   accountRuntime.newAccountRetryCount = 0;
   accountRuntime.isAwaitingNewLogin = false;
+  if (accountRuntime.pendingRestartAction?.type === "add") {
+    accountRuntime.pendingRestartAction = null;
+  }
   accountRuntime.notice = null;
   sendStateToRenderer();
   return { ok: true };
 });
 
+ipcMain.handle("accounts:restart-antigravity", async () => {
+  return restartAntigravityToApplyPendingAction();
+});
+
 ipcMain.handle("accounts:rename", (_event, payload) => {
   const updated = accountVault.renameProfile(payload?.id, payload?.label);
+  accountRuntime.savedAccounts = loadSavedAccountsSafe();
+  sendStateToRenderer();
+  updateTrayMenu();
+  return { ok: Boolean(updated), profile: updated };
+});
+
+ipcMain.handle("accounts:update-appearance", (_event, payload) => {
+  const updated = accountVault.updateProfileAppearance(payload?.id, {
+    label: payload?.label,
+    iconName: payload?.iconName,
+    iconColor: payload?.iconColor,
+  });
   accountRuntime.savedAccounts = loadSavedAccountsSafe();
   sendStateToRenderer();
   updateTrayMenu();

@@ -199,15 +199,16 @@ public final class AntigravityAccountVault {
             switch credentialStore.readActiveAntigravitySession() {
             case .found(let data):
                 let payload = AntigravitySessionPayload.parse(data)
+                let credEmail = payload?.email ?? credentialStore.readAppStorageEmail()
                 if !email.isEmpty,
-                   let payloadEmail = payload?.email,
-                   payloadEmail.caseInsensitiveCompare(email) != .orderedSame {
-                    // OS credential still holds the previous account's token; do not pollute
+                   let credEmail,
+                   credEmail.caseInsensitiveCompare(email) != .orderedSame {
+                    // OS credential holds a different account's token (e.g. switched in Keychain before Antigravity restarted); do not pollute
                     credentialOutcome = .staleEmail
                 } else {
                     liveCredData = data
-                    if email.isEmpty, let payloadEmail = payload?.email {
-                        email = payloadEmail
+                    if email.isEmpty, let credEmail {
+                        email = credEmail
                     }
                 }
             case .notFound:
@@ -246,6 +247,7 @@ public final class AntigravityAccountVault {
             if !quotaGroups.isEmpty {
                 updated.lastQuotaCheck = now
             }
+            updated.isActive = true
             updated.needsRelogin = false
 
             for i in index.indices {
@@ -329,6 +331,33 @@ public final class AntigravityAccountVault {
         return index[idx]
     }
 
+    @discardableResult
+    public func updateProfileAppearance(
+        id: String,
+        label: String?,
+        iconName: String?,
+        iconColor: String?
+    ) -> AntigravityAccountProfile? {
+        lock.lock()
+        defer { lock.unlock() }
+        var index = loadIndexLocked()
+        guard let idx = index.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+        if let label {
+            let cleaned = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                index[idx].label = cleaned
+            }
+        }
+        let cleanedIcon = iconName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        index[idx].iconName = (cleanedIcon?.isEmpty == false) ? cleanedIcon : nil
+        let cleanedColor = iconColor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        index[idx].iconColor = (cleanedColor?.isEmpty == false) ? cleanedColor : nil
+        saveIndexLocked(index)
+        return index[idx]
+    }
+
     public func removeProfile(id: String) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -370,14 +399,29 @@ public final class AntigravityAccountVault {
         if let activeProfile = index.first(where: { $0.isActive }),
            case .found(let liveData) = credentialStore.readActiveAntigravitySession(),
            let payload = AntigravitySessionPayload.parse(liveData),
-           let liveEmail = payload.email,
-           liveEmail.caseInsensitiveCompare(activeProfile.email) == .orderedSame {
-            _ = credentialStore.writeVaultSession(liveData, profileId: activeProfile.id)
+           payload.hasToken {
+            let liveEmail = payload.email ?? credentialStore.readAppStorageEmail()
+            if let liveEmail,
+               liveEmail.caseInsensitiveCompare(activeProfile.email) == .orderedSame {
+                _ = credentialStore.writeVaultSession(liveData, profileId: activeProfile.id)
+            }
         }
 
         // 2. Load & validate target session
-        guard let targetData = credentialStore.readVaultSession(profileId: targetId),
-              let targetPayload = AntigravitySessionPayload.parse(targetData),
+        let targetData: Data
+        switch credentialStore.readVaultSessionResult(profileId: targetId) {
+        case .found(let data):
+            targetData = data
+        case .denied(let status):
+            // Do NOT mark needsRelogin when Keychain access was denied (e.g. after app rebuild/update)
+            throw AntigravityAccountError.keychainDenied(status)
+        case .notFound:
+            index[targetIdx].needsRelogin = true
+            saveIndexLocked(index)
+            throw AntigravityAccountError.missingVaultSession
+        }
+
+        guard let targetPayload = AntigravitySessionPayload.parse(targetData),
               targetPayload.hasToken else {
             index[targetIdx].needsRelogin = true
             saveIndexLocked(index)
@@ -392,13 +436,80 @@ public final class AntigravityAccountVault {
         // 4. Update app_storage.json email (if file exists)
         _ = credentialStore.writeAppStorageEmail(targetProfile.email)
 
-        // 5. Flip active flags
+        // 5. Flip active flags & clear any stale needsRelogin flag on the target
         for i in index.indices {
             index[i].isActive = (i == targetIdx)
         }
+        index[targetIdx].needsRelogin = false
         saveIndexLocked(index)
 
         return (index[targetIdx], false)
+    }
+
+    /// Re-writes a vaulted profile's session directly into the active OS Keychain & `app_storage.json`
+    /// without backing up the outgoing session. Intended to be called immediately after Antigravity
+    /// exits cleanly (before relaunch) so any shutdown flush from the previous process cannot clobber the switch.
+    @discardableResult
+    public func reapplyVaultSessionToActive(profileId targetId: String) throws -> AntigravityAccountProfile {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var index = loadIndexLocked()
+        guard let targetIdx = index.firstIndex(where: { $0.id == targetId }) else {
+            throw AntigravityAccountError.profileNotFound
+        }
+        let targetProfile = index[targetIdx]
+
+        let targetData: Data
+        switch credentialStore.readVaultSessionResult(profileId: targetId) {
+        case .found(let data):
+            targetData = data
+        case .denied(let status):
+            throw AntigravityAccountError.keychainDenied(status)
+        case .notFound:
+            index[targetIdx].needsRelogin = true
+            saveIndexLocked(index)
+            throw AntigravityAccountError.missingVaultSession
+        }
+
+        guard let targetPayload = AntigravitySessionPayload.parse(targetData),
+              targetPayload.hasToken else {
+            index[targetIdx].needsRelogin = true
+            saveIndexLocked(index)
+            throw AntigravityAccountError.missingVaultSession
+        }
+
+        if case .failure(let err) = credentialStore.writeActiveAntigravitySession(targetData) {
+            throw err
+        }
+
+        _ = credentialStore.writeAppStorageEmail(targetProfile.email)
+
+        for i in index.indices {
+            index[i].isActive = (i == targetIdx)
+        }
+        index[targetIdx].needsRelogin = false
+        saveIndexLocked(index)
+
+        return index[targetIdx]
+    }
+
+    /// Clears ONLY the local active Keychain session (no server-side AuthLogout)
+    /// so the user can sign into another account without revoking the backed-up account's refresh token.
+    @discardableResult
+    public func clearActiveLocalSession() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return credentialStore.clearActiveAntigravitySession()
+    }
+
+    public static func sortProfilesByWorthwhileness(
+        _ profiles: [AntigravityAccountProfile],
+        now: Date = Date()
+    ) -> [AntigravityAccountProfile] {
+        profiles.sorted {
+            AntigravityAccountProfile.ranksHigherForCurrentUse($0, $1, now: now)
+        }
     }
 
     public static func selectBestStandbyCandidate(
@@ -416,12 +527,7 @@ public final class AntigravityAccountVault {
                     && profile.effectiveWeeklyPercent(now: now) > minWeeklyPercent
             }
             .sorted { lhs, rhs in
-                let lhs5h = lhs.effectiveFiveHourPercent(now: now)
-                let rhs5h = rhs.effectiveFiveHourPercent(now: now)
-                if lhs5h != rhs5h {
-                    return lhs5h > rhs5h
-                }
-                return lhs.effectiveWeeklyPercent(now: now) > rhs.effectiveWeeklyPercent(now: now)
+                AntigravityAccountProfile.ranksHigherForCurrentUse(lhs, rhs, now: now)
             }
             .first
     }

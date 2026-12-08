@@ -45,7 +45,8 @@ struct MenuBarControlView: View {
                 hiddenHudBanner
             }
 
-            if viewModel.suggestedSwitchTarget != nil {
+            if viewModel.suggestedSwitchTarget != nil
+                || (activeTab != .accounts && viewModel.pendingRestartAction != nil) {
                 SmartSwitchBannerView(viewModel: viewModel, palette: palette)
             }
 
@@ -88,16 +89,27 @@ struct MenuBarControlView: View {
                 Button {
                     activeTab = .accounts
                 } label: {
-                    Text(activeAcct.label)
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(palette.secondaryText)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(palette.controlFill))
+                    HStack(spacing: 4) {
+                        AccountAvatarView(
+                            iconName: activeAcct.iconName,
+                            iconColor: activeAcct.iconColor,
+                            initials: activeAcct.displayInitials,
+                            isActive: true,
+                            size: 14,
+                            palette: palette
+                        )
+                        Text(activeAcct.label)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                    .padding(.leading, 3)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(palette.controlFill))
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: 110, alignment: .leading)
+                .frame(maxWidth: 124, alignment: .leading)
                 .help("Active Antigravity account: \(activeAcct.email)")
             }
 

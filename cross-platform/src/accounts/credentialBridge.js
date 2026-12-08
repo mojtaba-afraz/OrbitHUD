@@ -5,8 +5,21 @@ const path = require("node:path");
 const os = require("node:os");
 const { execFileSync } = require("node:child_process");
 
-const WIN_TARGET = "LegacyGeneric:target=gemini:antigravity";
-const APP_STORAGE_EMAIL_KEY = "jetski.onboarding.lastLoginUsername";
+// zalando/go-keyring on Windows writes CredWriteW TargetName = "gemini:antigravity"
+// (which Windows Explorer UI renders as "LegacyGeneric:target=gemini:antigravity").
+// Support both targets seamlessly so native go-keyring entries and legacy entries interoperate.
+const WIN_PRIMARY_TARGET = "gemini:antigravity";
+const WIN_LEGACY_TARGET = "LegacyGeneric:target=gemini:antigravity";
+const WIN_TARGETS = [WIN_PRIMARY_TARGET, WIN_LEGACY_TARGET];
+
+const APP_STORAGE_PRIMARY_EMAIL_KEY = "agy.onboarding.lastLoginUsername";
+const APP_STORAGE_LEGACY_EMAIL_KEY = "jetski.onboarding.lastLoginUsername";
+const APP_STORAGE_EMAIL_KEYS = [
+  APP_STORAGE_PRIMARY_EMAIL_KEY,
+  APP_STORAGE_LEGACY_EMAIL_KEY,
+];
+
+const GO_KEYRING_B64_PREFIX = "go-keyring-base64:";
 
 function getAntigravityAppDataDir(
   platform = process.platform,
@@ -50,39 +63,172 @@ function getDevToolsPortPath(
   );
 }
 
+const TOKEN_FIELD_KEYS = [
+  "token",
+  "access_token",
+  "accessToken",
+  "refresh_token",
+  "refreshToken",
+  "id_token",
+  "idToken",
+  "oauth_token",
+  "oauthToken",
+  "secret",
+  "credentials",
+];
+
+const NESTED_CONTAINER_KEYS = ["state", "oauth", "auth", "session", "data", "user"];
+
+function extractEmailFromObject(obj, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 2) return null;
+  const direct = [obj.id_token_email, obj.email, obj.user_email, obj.username]
+    .map((v) => (typeof v === "string" ? v.trim() : ""))
+    .find((v) => v.includes("@"));
+  if (direct) return direct;
+
+  for (const key of NESTED_CONTAINER_KEYS) {
+    const child = obj[key];
+    if (child && typeof child === "object") {
+      const found = extractEmailFromObject(child, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function containsTokenInObject(obj, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 2) return false;
+  for (const key of TOKEN_FIELD_KEYS) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim().length > 0) return true;
+    if (val && typeof val === "object" && containsTokenInObject(val, depth + 1)) {
+      return true;
+    }
+  }
+  for (const key of NESTED_CONTAINER_KEYS) {
+    const child = obj[key];
+    if (child && typeof child === "object" && containsTokenInObject(child, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseSessionPayload(rawInput) {
   if (!rawInput) return null;
-  let obj = null;
+
   let rawJson = "";
+  let candidateJson = "";
+  let obj = null;
+
   if (typeof rawInput === "string") {
     rawJson = rawInput.trim();
-    if (!rawJson) return null;
-    try {
-      obj = JSON.parse(rawJson);
-    } catch {
+    if (!rawJson || rawJson === "null" || rawJson === "{}" || rawJson === "[]") {
       return null;
     }
-  } else if (typeof rawInput === "object") {
+    candidateJson = rawJson;
+    if (rawJson.startsWith(GO_KEYRING_B64_PREFIX)) {
+      const b64Part = rawJson.slice(GO_KEYRING_B64_PREFIX.length).trim();
+      if (!b64Part) return null;
+      try {
+        const decodedBuf = Buffer.from(b64Part, "base64");
+        if (!decodedBuf.length) return null;
+        candidateJson = decodedBuf.toString("utf8").trim();
+      } catch {
+        return null;
+      }
+      if (!candidateJson || candidateJson === "{}" || candidateJson === "null") {
+        return null;
+      }
+    }
+
+    try {
+      obj = JSON.parse(candidateJson);
+    } catch {
+      // Accept non-empty opaque non-JSON secrets stored by future Antigravity builds,
+      // while rejecting malformed empty wrappers.
+      if (
+        !candidateJson.startsWith("{") &&
+        !candidateJson.startsWith("[") &&
+        candidateJson.length >= 8
+      ) {
+        return {
+          rawJson,
+          parsed: { opaque: true },
+          email: null,
+          hasToken: true,
+        };
+      }
+      return null;
+    }
+  } else if (typeof rawInput === "object" && !Array.isArray(rawInput)) {
     obj = rawInput;
     rawJson = JSON.stringify(obj);
   } else {
     return null;
   }
-  if (!obj || typeof obj !== "object") return null;
 
-  const email = [obj.id_token_email, obj.email, obj.user?.email]
-    .map((v) => (typeof v === "string" ? v.trim() : ""))
-    .find(Boolean) || null;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    if (typeof obj === "string" && obj.trim().length >= 8) {
+      return {
+        rawJson,
+        parsed: { token: obj.trim() },
+        email: null,
+        hasToken: true,
+      };
+    }
+    return null;
+  }
 
-  const hasToken = [
-    obj.token,
-    obj.access_token,
-    obj.accessToken,
-    obj.refresh_token,
-    obj.refreshToken,
-  ].some((v) => typeof v === "string" && v.trim().length > 0);
+  const email = extractEmailFromObject(obj);
+  const hasToken = containsTokenInObject(obj);
 
   return { rawJson, parsed: obj, email, hasToken };
+}
+
+function decodeWinCredBlob(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return "";
+  // Detect UTF-16LE BOM or alternating null bytes (Windows Unicode CredWrite blobs)
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString("utf16le").replace(/\0+$/g, "");
+  }
+  if (buf.length >= 4 && buf.length % 2 === 0) {
+    let zeroOdd = 0;
+    const samplePairs = Math.min(buf.length / 2, 16);
+    for (let i = 0; i < samplePairs; i++) {
+      if (buf[i * 2 + 1] === 0) zeroOdd += 1;
+    }
+    if (zeroOdd >= Math.ceil(samplePairs * 0.75)) {
+      return buf.toString("utf16le").replace(/\0+$/g, "");
+    }
+  }
+  return buf.toString("utf8").replace(/\0+$/g, "");
+}
+
+function decodeDarwinSecurityPasswordOutput(rawOut) {
+  const trimmed = String(rawOut || "").trim();
+  if (!trimmed) return null;
+  // /usr/bin/security find-generic-password -w prints hex when secret contains newlines or non-ASCII
+  if (
+    trimmed.length >= 16 &&
+    trimmed.length % 2 === 0 &&
+    /^[0-9a-fA-F]+$/.test(trimmed)
+  ) {
+    try {
+      const decoded = Buffer.from(trimmed, "hex").toString("utf8").trim();
+      if (
+        decoded &&
+        (decoded.startsWith("{") ||
+          decoded.startsWith(GO_KEYRING_B64_PREFIX) ||
+          decoded.includes("token"))
+      ) {
+        return decoded;
+      }
+    } catch {
+      // Fall through to literal output
+    }
+  }
+  return trimmed;
 }
 
 const WIN_CRED_CSHARP = `
@@ -96,6 +242,9 @@ public class OrbitWinCred {
 
     [DllImport("Advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool CredWrite([In] ref CREDENTIAL userCredential, [In] uint flags);
+
+    [DllImport("Advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool CredDelete(string target, int type, int flags);
 
     [DllImport("Advapi32.dll", EntryPoint = "CredFree", SetLastError = true)]
     public static extern void CredFree(IntPtr cred);
@@ -116,11 +265,19 @@ public class OrbitWinCred {
         public string UserName;
     }
 
+    public static bool Exists(string target) {
+        IntPtr credPtr;
+        if (!CredRead(target, 1, 0, out credPtr)) return false;
+        CredFree(credPtr);
+        return true;
+    }
+
     public static string ReadB64(string target) {
         IntPtr credPtr;
         if (!CredRead(target, 1, 0, out credPtr)) return "";
         try {
             CREDENTIAL cred = (CREDENTIAL)Marshal.PtrToStructure(credPtr, typeof(CREDENTIAL));
+            if (cred.CredentialBlobSize <= 0 || cred.CredentialBlob == IntPtr.Zero) return "";
             byte[] blob = new byte[cred.CredentialBlobSize];
             Marshal.Copy(cred.CredentialBlob, blob, 0, cred.CredentialBlobSize);
             return Convert.ToBase64String(blob);
@@ -146,6 +303,13 @@ public class OrbitWinCred {
             Marshal.FreeHGlobal(blobPtr);
         }
     }
+
+    public static bool DeleteTarget(string target) {
+        if (CredDelete(target, 1, 0)) return true;
+        int err = Marshal.GetLastWin32Error();
+        // ERROR_NOT_FOUND = 1168
+        return err == 1168;
+    }
 }
 `;
 
@@ -158,7 +322,11 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 ${WIN_CRED_CSHARP}
 "@
-Write-Output ([OrbitWinCred]::ReadB64('${WIN_TARGET}'))
+$b64 = [OrbitWinCred]::ReadB64('${WIN_PRIMARY_TARGET}')
+if (-not $b64) {
+  $b64 = [OrbitWinCred]::ReadB64('${WIN_LEGACY_TARGET}')
+}
+Write-Output $b64
 `.trim();
     const out = execFileSync(
       "powershell.exe",
@@ -166,7 +334,8 @@ Write-Output ([OrbitWinCred]::ReadB64('${WIN_TARGET}'))
       { encoding: "utf8", timeout: 10000, windowsHide: true }
     ).trim();
     if (!out) return null;
-    return Buffer.from(out, "base64").toString("utf8");
+    const decoded = decodeWinCredBlob(Buffer.from(out, "base64")).trim();
+    return decoded || null;
   }
 
   if (platform === "linux") {
@@ -193,8 +362,8 @@ Write-Output ([OrbitWinCred]::ReadB64('${WIN_TARGET}'))
         "/usr/bin/security",
         ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
         { encoding: "utf8", timeout: 5000 }
-      ).trim();
-      return out || null;
+      );
+      return decodeDarwinSecurityPasswordOutput(out);
     } catch {
       return null;
     }
@@ -217,8 +386,11 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 ${WIN_CRED_CSHARP}
 "@
-$ok = [OrbitWinCred]::WriteB64('${WIN_TARGET}', 'antigravity', $env:ORBIT_CRED_B64)
-Write-Output $ok
+$okPrimary = [OrbitWinCred]::WriteB64('${WIN_PRIMARY_TARGET}', 'antigravity', $env:ORBIT_CRED_B64)
+if ([OrbitWinCred]::Exists('${WIN_LEGACY_TARGET}')) {
+  [void][OrbitWinCred]::WriteB64('${WIN_LEGACY_TARGET}', 'antigravity', $env:ORBIT_CRED_B64)
+}
+Write-Output $okPrimary
 `.trim();
     const out = execFileSync(
       "powershell.exe",
@@ -262,32 +434,90 @@ Write-Output $ok
   }
 
   if (platform === "darwin") {
-    execFileSync(
-      "/usr/bin/security",
-      [
-        "add-generic-password",
-        "-U",
-        "-s",
-        "gemini",
-        "-a",
-        "antigravity",
-        "-w",
-        payloadStr,
-      ],
-      { encoding: "utf8", timeout: 5000 }
-    );
+    const hexPayload = Buffer.from(payloadStr, "utf8").toString("hex");
+    const interactiveCmd = `add-generic-password -U -s "gemini" -a "antigravity" -X ${hexPayload}\n`;
+    execFileSync("/usr/bin/security", ["-i"], {
+      input: interactiveCmd,
+      encoding: "utf8",
+      timeout: 5000,
+    });
     return true;
   }
 
   throw new Error(`Unsupported platform for credential write: ${platform}`);
 }
 
+function clearActiveCredential(options = {}) {
+  const platform = options.platform || process.platform;
+
+  if (platform === "win32") {
+    const psScript = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+${WIN_CRED_CSHARP}
+"@
+$ok1 = [OrbitWinCred]::DeleteTarget('${WIN_PRIMARY_TARGET}')
+$ok2 = [OrbitWinCred]::DeleteTarget('${WIN_LEGACY_TARGET}')
+Write-Output ($ok1 -and $ok2)
+`.trim();
+    execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { encoding: "utf8", timeout: 10000, windowsHide: true }
+    );
+    return true;
+  }
+
+  if (platform === "linux") {
+    try {
+      execFileSync(
+        "secret-tool",
+        ["clear", "service", "gemini", "account", "antigravity"],
+        { encoding: "utf8", timeout: 5000 }
+      );
+      return true;
+    } catch (err) {
+      if (err && err.code === "ENOENT") {
+        throw new Error(
+          "libsecret-tools ('secret-tool') is required on Linux to clear Antigravity credentials."
+        );
+      }
+      return true;
+    }
+  }
+
+  if (platform === "darwin") {
+    try {
+      execFileSync(
+        "/usr/bin/security",
+        ["delete-generic-password", "-s", "gemini", "-a", "antigravity"],
+        { encoding: "utf8", timeout: 5000 }
+      );
+      return true;
+    } catch (err) {
+      // Exit status 44 = errSecItemNotFound
+      if (err && (err.status === 44 || String(err.stderr || "").includes("could not be found"))) {
+        return true;
+      }
+      return false;
+    }
+  }
+
+  return false;
+}
+
 function readAppStorageEmail(appStoragePath = getAppStoragePath()) {
   try {
     if (!fs.existsSync(appStoragePath)) return null;
     const data = JSON.parse(fs.readFileSync(appStoragePath, "utf8"));
-    const val = data && data[APP_STORAGE_EMAIL_KEY];
-    return typeof val === "string" && val.trim() ? val.trim() : null;
+    if (!data || typeof data !== "object") return null;
+    for (const key of APP_STORAGE_EMAIL_KEYS) {
+      const val = data[key];
+      if (typeof val === "string" && val.trim()) {
+        return val.trim();
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -295,11 +525,19 @@ function readAppStorageEmail(appStoragePath = getAppStoragePath()) {
 
 function writeAppStorageEmail(email, appStoragePath = getAppStoragePath()) {
   const clean = typeof email === "string" ? email.trim() : "";
-  if (!clean || !fs.existsSync(appStoragePath)) return false;
+  if (!fs.existsSync(appStoragePath)) return false;
   try {
     const data = JSON.parse(fs.readFileSync(appStoragePath, "utf8"));
     if (!data || typeof data !== "object") return false;
-    data[APP_STORAGE_EMAIL_KEY] = clean;
+    if (clean) {
+      data[APP_STORAGE_PRIMARY_EMAIL_KEY] = clean;
+      if (Object.prototype.hasOwnProperty.call(data, APP_STORAGE_LEGACY_EMAIL_KEY)) {
+        data[APP_STORAGE_LEGACY_EMAIL_KEY] = clean;
+      }
+    } else {
+      delete data[APP_STORAGE_PRIMARY_EMAIL_KEY];
+      delete data[APP_STORAGE_LEGACY_EMAIL_KEY];
+    }
     fs.writeFileSync(appStoragePath, JSON.stringify(data, null, 2), "utf8");
     return true;
   } catch {
@@ -308,12 +546,18 @@ function writeAppStorageEmail(email, appStoragePath = getAppStoragePath()) {
 }
 
 module.exports = {
+  WIN_TARGETS,
+  APP_STORAGE_PRIMARY_EMAIL_KEY,
+  APP_STORAGE_LEGACY_EMAIL_KEY,
   getAntigravityAppDataDir,
   getAppStoragePath,
   getDevToolsPortPath,
   parseSessionPayload,
+  decodeWinCredBlob,
+  decodeDarwinSecurityPasswordOutput,
   readActiveCredential,
   writeActiveCredential,
+  clearActiveCredential,
   readAppStorageEmail,
   writeAppStorageEmail,
 };

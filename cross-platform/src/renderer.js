@@ -202,6 +202,93 @@ function renderProviderTabs(enabledProviders, activeFilter, providerStatuses, is
   });
 }
 
+const ACCOUNT_COLOR_HEX = {
+  emerald: "#3DDB94",
+  cyan: "#38BDF8",
+  indigo: "#818CF8",
+  amber: "#FAB838",
+  rose: "#FB7185",
+  slate: "#94A3B8",
+};
+
+function resolveAccountAccentHex(iconColor, status = "ready", isActive = false) {
+  if (iconColor && ACCOUNT_COLOR_HEX[iconColor]) {
+    return ACCOUNT_COLOR_HEX[iconColor];
+  }
+  if (status === "needs_relogin") return "#FF5252";
+  if (isActive || status === "active") return "#3DDB94";
+  if (status === "cooldown") return "#FAB838";
+  return "#38BDF8";
+}
+
+function renderAccountPresetIconSvg(iconName, size = 12) {
+  switch (iconName) {
+    case "person":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg>`;
+    case "briefcase":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
+    case "building":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2"/></svg>`;
+    case "graduationcap":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10l10-5 10 5-10 5-10-5z"/><path d="M6 12v5c2 1.8 4 2.5 6 2.5s4-.7 6-2.5v-5"/></svg>`;
+    case "laptop":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19h20"/></svg>`;
+    case "terminal":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 8 10 12 5 16"/><line x1="12" y1="16" x2="19" y2="16"/></svg>`;
+    case "cpu":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>`;
+    case "sparkles":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true"><path d="M12 2.5c.6 4.7 2.8 6.9 7.5 7.5-4.7.6-6.9 2.8-7.5 7.5-.6-4.7-2.8-6.9-7.5-7.5 4.7-.6 6.9-2.8 7.5-7.5Zm6.5 12.5c.3 2 1.2 2.9 3.2 3.2-2 .3-2.9 1.2-3.2 3.2-.3-2-1.2-2.9-3.2-3.2 2-.3 2.9-1.2 3.2-3.2Z"/></svg>`;
+    case "bolt":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/></svg>`;
+    case "flame":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c2.5 3.5 5 6.2 5 10a5 5 0 0 1-10 0c0-2.2 1.1-4.1 2.5-5.7.2 1.8 1.2 2.7 2.5 2.7 0-2.6-.3-4.9 0-7Z"/></svg>`;
+    case "rocket":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 16.5c-1.5 1.3-2 4.5-2 4.5s3.2-.5 4.5-2c.8-.9.8-2.1 0-2.9-.8-.7-1.7-.4-2.5.4Z"/><path d="M12 15l-3-3c2.2-4.8 6.2-8 11.5-8.5-.5 5.3-3.7 9.3-8.5 11.5Z"/><path d="M9 12H5l-1 3 4 1M12 15v4l3 1 1-4"/></svg>`;
+    case "star":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 14.9 8.5 21.5 9.4 16.7 14 17.9 20.6 12 17.5 6.1 20.6 7.3 14 2.5 9.4 9.1 8.5 12 2.5"/></svg>`;
+    case "crown":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18h18l1-11-5.5 4.5L12 5 7.5 11.5 2 7l1 11Z"/></svg>`;
+    case "shield":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5l8 3.5v6c0 5.2-3.4 8.7-8 10.2-4.6-1.5-8-5-8-10.2V6l8-3.5Z"/></svg>`;
+    case "globe":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9Z"/></svg>`;
+    case "gamecontroller":
+      return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M7.5 10v4M5.5 12h4"/><circle cx="15.2" cy="11" r="1" fill="currentColor"/><circle cx="17.8" cy="13" r="1" fill="currentColor"/></svg>`;
+    default:
+      return "";
+  }
+}
+
+function renderAccountAvatarBadge(item, size = 22) {
+  const accent = resolveAccountAccentHex(item.iconColor, item.status, item.isActive);
+  const iconSvg = item.iconName
+    ? renderAccountPresetIconSvg(item.iconName, Math.round(size * 0.54))
+    : "";
+  const initial = escapeHtml(
+    String(item.label || item.email || "?")
+      .trim()
+      .charAt(0)
+      .toUpperCase() || "?"
+  );
+  return `
+    <span class="acct-custom-avatar" style="width:${size}px;height:${size}px;color:${accent};background:${accent}22;border-color:${accent}55">
+      ${iconSvg || `<span style="font-size:${Math.max(Math.round(size * 0.45), 9)}px;font-weight:700">${initial}</span>`}
+    </span>
+  `;
+}
+
+function renderPlanPill(plan) {
+  const clean = String(plan || "Free").trim() || "Free";
+  const lower = clean.toLowerCase();
+  const tierClass = lower.includes("ultra")
+    ? "ultra"
+    : lower.includes("pro") || lower.includes("plus") || lower.includes("team") || lower.includes("enterprise")
+    ? "pro"
+    : "free";
+  return `<span class="acct-plan-pill ${tierClass}">${escapeHtml(clean)}</span>`;
+}
+
 function renderAggregateAccountsCard(aggregate, isExpanded, isSwitching) {
   if (!aggregate) return "";
   const fhColor = semanticColor(aggregate.fiveHourAverageFraction);
@@ -223,122 +310,118 @@ function renderAggregateAccountsCard(aggregate, isExpanded, isSwitching) {
     .filter(Boolean)
     .join("");
 
-  const individualCardsHtml = isExpanded
-    ? (aggregate.accounts || [])
-        .map((item) => {
-          const isRelogin = item.status === "needs_relogin";
-          const statusClass =
-            item.status === "active"
-              ? "active"
-              : item.status === "ready"
-              ? "ready"
-              : item.status === "cooldown"
-              ? "cooldown"
-              : "relogin";
-          const statusTitle =
-            item.status === "active"
-              ? "Active"
-              : item.status === "ready"
-              ? "Ready"
-              : item.status === "cooldown"
-              ? "Cooldown"
-              : "Re-login";
-          const dotColor =
-            item.status === "active"
-              ? "var(--runway-safe)"
-              : item.status === "ready"
-              ? "#38bdf8"
-              : item.status === "cooldown"
-              ? "var(--runway-warn)"
-              : "var(--runway-crit)";
-          const showSwitch = !item.isActive && item.status === "ready";
-          const gaugeHtml = isRelogin
-            ? `<div class="acct-relogin-gauge">${renderCircularGauge(0, 34, 3.4, false)}<span>!</span></div>`
-            : renderCircularGauge(item.fiveHourFraction, 34, 3.4, true);
+  const nestedChildrenHtml = isExpanded
+    ? `
+      <div class="aggregate-divider"></div>
+      <div class="aggregate-nested-drawer">
+        <div class="aggregate-tree-rail"></div>
+        <div class="aggregate-nested-list">
+          ${(aggregate.accounts || [])
+            .map((item) => {
+              const isRelogin = item.status === "needs_relogin";
+              const statusClass =
+                item.status === "active"
+                  ? "active"
+                  : item.status === "ready"
+                  ? "ready"
+                  : item.status === "cooldown"
+                  ? "cooldown"
+                  : "relogin";
+              const statusTitle =
+                item.status === "active"
+                  ? "Active"
+                  : item.status === "ready"
+                  ? "Ready"
+                  : item.status === "cooldown"
+                  ? "Cooldown"
+                  : "Re-login";
+              const showSwitch = !item.isActive && !isRelogin && item.fiveHourPercent > 0 && item.weeklyPercent > 0;
+              const fhBarColor = semanticColor(item.fiveHourFraction);
 
-          const rightTopHtml = showSwitch
-            ? `<button class="aggregate-acct-switch" data-pool-switch="${escapeHtml(item.id)}" ${isSwitching ? "disabled" : ""}>Switch</button>`
-            : !isRelogin
-            ? `<span class="acct-usage-fh" style="color:${semanticColor(item.fiveHourFraction)}">${
-                item.fiveHourShortReset
-                  ? `5h: ${item.fiveHourPercent}% · ${escapeHtml(item.fiveHourShortReset)}`
-                  : `5h ${item.fiveHourPercent}%`
-              }</span>`
-            : "";
+              const rightTopHtml = showSwitch
+                ? `<button class="aggregate-acct-switch" data-pool-switch="${escapeHtml(item.id)}" ${isSwitching ? "disabled" : ""}>Switch</button>`
+                : !isRelogin
+                ? `<span class="acct-usage-fh" style="color:${fhBarColor}">5h ${item.fiveHourPercent}%</span>`
+                : "";
 
-          const bottomHtml = isRelogin
-            ? `<div class="acct-usage-relogin-msg">Session expired — sign in to restore</div>`
-            : `
-              <div class="acct-usage-weekly-row">
-                <span class="weekly-label">Weekly</span>
-                <span class="weekly-val">${
-                  showSwitch && item.fiveHourShortReset
-                    ? `5h ↻ ${escapeHtml(item.fiveHourShortReset)} · Wk ${item.weeklyPercent}%`
-                    : `${item.weeklyPercent}% left`
-                }</span>
-              </div>
-              <div class="glass-bar-track">
-                <div class="glass-bar-fill" style="width:${Math.max(item.weeklyPercent, 4)}%;background:${semanticColor(item.weeklyFraction)}"></div>
-              </div>
-            `;
+              const metaParts = [];
+              if (showSwitch) metaParts.push(`5h ${item.fiveHourPercent}%`);
+              if (item.fiveHourShortReset) metaParts.push(`5h ↻ ${escapeHtml(item.fiveHourShortReset)}`);
+              metaParts.push(`Wk ${item.weeklyPercent}%`);
+              if (item.weeklyShortReset && item.weeklyPercent < 100) {
+                metaParts.push(`Wk ↻ ${escapeHtml(item.weeklyShortReset)}`);
+              }
 
-          return `
-            <div class="bento-card account-usage-card">
-              ${gaugeHtml}
-              <div class="acct-usage-details">
-                <div class="acct-usage-top">
-                  <div class="acct-usage-title-wrap">
-                    <span class="aggregate-dot" style="background:${dotColor}"></span>
-                    <span class="acct-usage-title ${item.isActive ? "active" : ""}" title="${escapeHtml(item.email)}">${escapeHtml(item.label)}</span>
-                    <span class="acct-status-pill ${statusClass}">${statusTitle}</span>
+              const bottomHtml = isRelogin
+                ? `<div class="acct-usage-relogin-msg">Session expired — sign in to restore</div>`
+                : `
+                  <div class="acct-nested-metrics-row">
+                    <div class="glass-bar-track acct-nested-bar">
+                      <div class="glass-bar-fill" style="width:${Math.max(item.fiveHourPercent, 4)}%;background:${fhBarColor}"></div>
+                    </div>
+                    <span class="acct-nested-meta">${metaParts.join(" · ")}</span>
                   </div>
-                  ${rightTopHtml}
+                `;
+
+              return `
+                <div class="account-nested-row ${item.isActive ? "is-active" : ""}">
+                  ${renderAccountAvatarBadge(item, 23)}
+                  <div class="acct-usage-details">
+                    <div class="acct-usage-top">
+                      <div class="acct-usage-title-wrap">
+                        <span class="acct-usage-title ${item.isActive ? "active" : ""}" title="${escapeHtml(item.email)}">${escapeHtml(item.label)}</span>
+                        ${item.isRecommended ? `<span class="acct-best-pill" title="Most worthwhile account right now">★ Best</span>` : ""}
+                        ${renderPlanPill(item.plan)}
+                        <span class="acct-status-pill ${statusClass}">${statusTitle}</span>
+                      </div>
+                      ${rightTopHtml}
+                    </div>
+                    ${bottomHtml}
+                  </div>
                 </div>
-                ${bottomHtml}
-              </div>
-            </div>
-          `;
-        })
-        .join("")
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
     : "";
 
   return `
-    <div class="aggregate-accounts-section">
-      <div class="bento-card aggregate-card">
-        <button id="aggregate-accounts-toggle" class="aggregate-toggle" type="button" aria-expanded="${isExpanded ? "true" : "false"}">
-          <div class="bento-hero">
-            ${renderCircularGauge(aggregate.fiveHourAverageFraction, 46, 4.5, true)}
-            <div class="hero-details">
-              <div class="hero-top-row">
-                <div class="hero-title-wrap">
-                  <span class="aggregate-icon-badge" title="All Saved Accounts">
-                    <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
-                      <path d="M9 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm8 1a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm-8 2c-3.33 0-6 1.67-6 3.75V20h12v-2.25C15 15.67 12.33 14 9 14Zm8 .5c-.53 0-1.03.06-1.5.17 1.24.9 2 2.13 2 3.58V20H22v-1.75c0-1.93-2.24-3.75-5-3.75Z"/>
-                    </svg>
-                  </span>
-                  <span class="hero-title">All Accounts</span>
-                  <span class="aggregate-count-pill">${aggregate.totalAccounts}</span>
-                </div>
-                <span class="hero-meta" style="color:${fhColor};font-weight:600">5h: ${escapeHtml(aggregate.formattedFiveHourPool)}</span>
+    <div class="bento-card aggregate-card">
+      <button id="aggregate-accounts-toggle" class="aggregate-toggle" type="button" aria-expanded="${isExpanded ? "true" : "false"}">
+        <div class="bento-hero">
+          ${renderCircularGauge(aggregate.fiveHourAverageFraction, 46, 4.5, true)}
+          <div class="hero-details">
+            <div class="hero-top-row">
+              <div class="hero-title-wrap">
+                <span class="aggregate-icon-badge" title="All Saved Accounts">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+                    <path d="M9 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm8 1a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm-8 2c-3.33 0-6 1.67-6 3.75V20h12v-2.25C15 15.67 12.33 14 9 14Zm8 .5c-.53 0-1.03.06-1.5.17 1.24.9 2 2.13 2 3.58V20H22v-1.75c0-1.93-2.24-3.75-5-3.75Z"/>
+                  </svg>
+                </span>
+                <span class="hero-title">All Accounts</span>
+                <span class="aggregate-count-pill">${aggregate.totalAccounts}</span>
               </div>
-              <div>
-                <div class="weekly-row">
-                  <span class="weekly-label">Weekly pool</span>
-                  <span class="weekly-val">${aggregate.weeklyAveragePercent}% · ${escapeHtml(aggregate.formattedWeeklyPool)}</span>
-                </div>
-                <div class="glass-bar-track">
-                  <div class="glass-bar-fill" style="width:${Math.max(aggregate.weeklyAveragePercent, 4)}%;background:${wkColor}"></div>
-                </div>
+              <span class="hero-meta" style="color:${fhColor};font-weight:600">5h: ${escapeHtml(aggregate.formattedFiveHourPool)}</span>
+            </div>
+            <div>
+              <div class="weekly-row">
+                <span class="weekly-label">Weekly pool</span>
+                <span class="weekly-val">${aggregate.weeklyAveragePercent}% · ${escapeHtml(aggregate.formattedWeeklyPool)}</span>
+              </div>
+              <div class="glass-bar-track">
+                <div class="glass-bar-fill" style="width:${Math.max(aggregate.weeklyAveragePercent, 4)}%;background:${wkColor}"></div>
               </div>
             </div>
           </div>
-          <div class="aggregate-status-row">
-            <div class="aggregate-chips">${chipsHtml}</div>
-            <span class="aggregate-chevron">${isExpanded ? "▴" : "▾"}</span>
-          </div>
-        </button>
-      </div>
-      ${individualCardsHtml}
+        </div>
+        <div class="aggregate-status-row">
+          <div class="aggregate-chips">${chipsHtml}</div>
+          <span class="aggregate-chevron">${isExpanded ? "▴" : "▾"}</span>
+        </div>
+      </button>
+      ${nestedChildrenHtml}
     </div>
   `;
 }
@@ -1045,8 +1128,13 @@ function renderAccountHeaderAndBanner(acctState, isCompact) {
       acctState.accountCount > 1 &&
       acctState.activeAccount
     ) {
-      accountBadgeBtn.textContent = acctState.activeAccount.label || acctState.activeAccount.email;
-      accountBadgeBtn.title = `Active Antigravity account: ${acctState.activeAccount.email} · Click to manage`;
+      const act = acctState.activeAccount;
+      const accent = resolveAccountAccentHex(act.iconColor, act.status, true);
+      const miniIcon = act.iconName
+        ? renderAccountPresetIconSvg(act.iconName, 10)
+        : `<span class="account-badge-dot" style="background:${accent}"></span>`;
+      accountBadgeBtn.innerHTML = `<span class="account-badge-icon" style="color:${accent}">${miniIcon}</span><span class="account-badge-text">${escapeHtml(act.label || act.email)}</span>`;
+      accountBadgeBtn.title = `Active Antigravity account: ${act.email} · Click to manage`;
       accountBadgeBtn.classList.remove("hidden");
     } else {
       accountBadgeBtn.classList.add("hidden");
@@ -1054,10 +1142,37 @@ function renderAccountHeaderAndBanner(acctState, isCompact) {
   }
 
   if (smartSwitchBanner) {
-    if (!isCompact && acctState && acctState.enabled && acctState.suggestedTarget) {
+    if (!isCompact && acctState && acctState.enabled && acctState.pendingRestartAction) {
+      const pending = acctState.pendingRestartAction;
+      const isRestarting = Boolean(acctState.isRestarting);
+      const title =
+        pending.type === "switch"
+          ? `Restart to activate ${pending.label}`
+          : "Restart for new Google sign-in";
+      const sub =
+        pending.type === "switch"
+          ? "Antigravity cached the previous session in memory"
+          : "Local session cleared safely (saved tokens preserved)";
+
+      smartSwitchBanner.classList.remove("hidden");
+      smartSwitchBanner.classList.add("restart-mode");
+      smartSwitchBanner.innerHTML = `
+        <div class="smart-switch-info">
+          <span class="smart-switch-title">${escapeHtml(title)}</span>
+          <span class="smart-switch-sub">${escapeHtml(sub)}</span>
+        </div>
+        <div class="smart-switch-actions">
+          <button id="btn-restart-agy-go" class="smart-switch-btn restart-btn" ${isRestarting ? "disabled" : ""}>${isRestarting ? "Restarting..." : "↻ Restart"}</button>
+        </div>
+      `;
+      document.getElementById("btn-restart-agy-go")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.antigravityWidget.restartAntigravity?.();
+      });
+    } else if (!isCompact && acctState && acctState.enabled && acctState.suggestedTarget) {
       const t = acctState.suggestedTarget;
       const pct = t.effectiveFiveHourPercent ?? 100;
-      smartSwitchBanner.classList.remove("hidden");
+      smartSwitchBanner.classList.remove("hidden", "restart-mode");
       smartSwitchBanner.innerHTML = `
         <div class="smart-switch-info">
           <span class="smart-switch-title">5h quota low</span>
@@ -1078,6 +1193,7 @@ function renderAccountHeaderAndBanner(acctState, isCompact) {
       });
     } else {
       smartSwitchBanner.classList.add("hidden");
+      smartSwitchBanner.classList.remove("restart-mode");
       smartSwitchBanner.innerHTML = "";
     }
   }
