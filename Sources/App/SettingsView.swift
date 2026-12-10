@@ -3,7 +3,7 @@ import SwiftUI
 import AntigravityUsageCore
 #endif
 
-/// Dedicated 4-tab macOS Settings view for OrbitHUD.
+/// macOS Settings: sidebar navigation + scrollable detail pane.
 struct SettingsView: View {
     @ObservedObject var viewModel: UsageViewModel
     @ObservedObject var windowState: SettingsWindowState
@@ -13,73 +13,106 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            tabBar
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
+        HStack(spacing: 0) {
+            sidebar
+                .frame(width: 200)
 
-            Divider().overlay(palette.divider)
+            Rectangle().fill(palette.divider).frame(width: 1)
 
             ScrollView(.vertical, showsIndicators: true) {
-                Group {
-                    switch windowState.selectedTab {
-                    case .general:
-                        GeneralSettingsTab(viewModel: viewModel, palette: palette)
-                    case .providers:
-                        ProvidersSettingsTab(viewModel: viewModel, palette: palette)
-                    case .accounts:
-                        AccountsSettingsTab(viewModel: viewModel, palette: palette)
-                    case .appearance:
-                        AppearanceSettingsTab(viewModel: viewModel, palette: palette)
-                    case .alerts:
-                        AlertsShortcutsSettingsTab(viewModel: viewModel, palette: palette)
+                VStack(alignment: .leading, spacing: DS.Space.l) {
+                    Text(windowState.selectedTab.title)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundColor(palette.primaryText)
+                        .padding(.bottom, DS.Space.xs)
+
+                    Group {
+                        switch windowState.selectedTab {
+                        case .general:
+                            GeneralSettingsTab(viewModel: viewModel, palette: palette)
+                        case .providers:
+                            ProvidersSettingsTab(viewModel: viewModel, palette: palette)
+                        case .accounts:
+                            AccountsSettingsTab(viewModel: viewModel, palette: palette)
+                        case .appearance:
+                            AppearanceSettingsTab(viewModel: viewModel, palette: palette)
+                        case .alerts:
+                            AlertsShortcutsSettingsTab(viewModel: viewModel, palette: palette)
+                        }
                     }
                 }
-                .padding(18)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: 640, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(detailBackground.ignoresSafeArea())
         }
-        .frame(width: 620, height: 520)
-        .background(palette.resolved.isLight ? Color(nsColor: .windowBackgroundColor) : Color(red: 0.08, green: 0.09, blue: 0.13))
+        .frame(minWidth: 720, idealWidth: 780, minHeight: 500, idealHeight: 600)
         .environment(\.colorScheme, palette.colorScheme)
     }
 
-    private var tabBar: some View {
-        HStack(spacing: 6) {
-            ForEach(SettingsTab.allCases) { tab in
-                let isActive = windowState.selectedTab == tab
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        windowState.selectedTab = tab
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(tab.title)
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    }
-                    .foregroundColor(isActive ? palette.primaryText : palette.secondaryText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6.5)
-                    .frame(maxWidth: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(isActive ? palette.controlActiveFill : Color.clear)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(isActive ? palette.controlBorder : Color.clear, lineWidth: 0.8)
-                            )
-                    )
+    private var detailBackground: Color {
+        palette.resolved.isLight ? Color(nsColor: .windowBackgroundColor) : Color(red: 0.085, green: 0.09, blue: 0.11)
+    }
+
+    private var sidebarBackground: Color {
+        palette.resolved.isLight ? Color(nsColor: .underPageBackgroundColor) : Color(red: 0.06, green: 0.065, blue: 0.08)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: DS.Space.s) {
+                OrbitHUDLogoVectorView(size: 22, palette: palette)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("OrbitHUD")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(palette.primaryText)
+                    Text("v\(viewModel.currentAppVersion)")
+                        .font(DS.Font.caption)
+                        .foregroundColor(palette.mutedText)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, DS.Space.s)
+            .padding(.bottom, DS.Space.l)
+
+            ForEach(SettingsTab.allCases) { tab in
+                sidebarRow(tab)
+            }
+            Spacer()
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(palette.tabContainerFill)
-        )
+        .padding(DS.Space.m)
+        .padding(.top, DS.Space.s)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(sidebarBackground.ignoresSafeArea())
+    }
+
+    private func sidebarRow(_ tab: SettingsTab) -> some View {
+        let isActive = windowState.selectedTab == tab
+        return Button {
+            windowState.selectedTab = tab
+        } label: {
+            HStack(spacing: DS.Space.s + 2) {
+                Image(systemName: tab.iconName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(isActive ? palette.semanticHealthy : palette.secondaryText)
+                    .frame(width: 18)
+                Text(tab.title)
+                    .font(.system(size: 13, weight: isActive ? .semibold : .regular))
+                    .foregroundColor(palette.primaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, DS.Space.s + 2)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                    .fill(isActive ? palette.controlActiveFill : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
@@ -92,29 +125,31 @@ private struct SettingsSectionCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DS.Space.s) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(palette.primaryText)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 11, design: .rounded))
+                        .font(.system(size: 12))
                         .foregroundColor(palette.mutedText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .padding(.horizontal, DS.Space.xs)
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: DS.Space.m) {
                 content()
             }
-            .padding(12)
+            .padding(DS.Space.m + 2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(palette.cardFill)
+                RoundedRectangle(cornerRadius: DS.Radius.surface, style: .continuous)
+                    .fill(palette.resolved.isLight ? Color.white.opacity(0.75) : Color.white.opacity(0.04))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.controlBorder.opacity(0.65), lineWidth: 0.8)
+                        RoundedRectangle(cornerRadius: DS.Radius.surface, style: .continuous)
+                            .strokeBorder(palette.divider, lineWidth: 1)
                     )
             )
         }
@@ -155,9 +190,9 @@ private struct GeneralSettingsTab: View {
                     Toggle(isOn: $viewModel.isCompactMode) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Compact Pill Mode")
-                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .font(.system(size: 13))
                             Text("Collapse cards into a slim 52px coding bar.")
-                                .font(.system(size: 10.5, design: .rounded))
+                                .font(.system(size: 11))
                                 .foregroundColor(palette.mutedText)
                         }
                     }
@@ -167,9 +202,9 @@ private struct GeneralSettingsTab: View {
                         Toggle(isOn: $viewModel.isDesktopPositionLocked) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Lock Desktop Position")
-                                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                                    .font(.system(size: 13))
                                 Text("Prevent accidental dragging of the desktop-pinned widget.")
-                                    .font(.system(size: 10.5, design: .rounded))
+                                    .font(.system(size: 11))
                                     .foregroundColor(palette.mutedText)
                             }
                         }
@@ -184,7 +219,7 @@ private struct GeneralSettingsTab: View {
             ) {
                 HStack {
                     Text("Menu Bar Metric")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .font(.system(size: 13))
                         .foregroundColor(palette.primaryText)
                     Spacer()
                     Picker(
@@ -194,7 +229,9 @@ private struct GeneralSettingsTab: View {
                             set: { viewModel.primaryQuotaSelection = PrimaryQuotaSelection(storageValue: $0) }
                         )
                     ) {
-                        Text("Auto (Lowest)").tag(PrimaryQuotaSelection.autoLowestStorageValue)
+                        Text("Lowest per provider").tag(PrimaryQuotaSelection.lowestPerProviderStorageValue)
+                        Text("Lowest overall").tag(PrimaryQuotaSelection.autoLowestStorageValue)
+                        Divider()
                         ForEach(viewModel.primaryQuotaOptions) { option in
                             Text(option.label).tag(option.id)
                         }
@@ -203,11 +240,33 @@ private struct GeneralSettingsTab: View {
                     .frame(width: 210)
                 }
 
+                if !viewModel.primaryQuotaSelection.isPinnedSelection {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Menu Bar Window")
+                                .font(.system(size: 13))
+                                .foregroundColor(palette.primaryText)
+                            Text("Which limit the menu bar numbers follow")
+                                .font(.system(size: 11))
+                                .foregroundColor(palette.mutedText)
+                        }
+                        Spacer()
+                        Picker("Menu Bar Window", selection: $viewModel.menuBarWindow) {
+                            ForEach(MenuBarWindowPreference.allCases) { option in
+                                Text(option.label).tag(option)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
+                }
+
                 Divider().overlay(palette.divider)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Refresh Interval")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .font(.system(size: 13))
                         .foregroundColor(palette.primaryText)
                     Picker("Refresh Interval", selection: $viewModel.refreshIntervalSeconds) {
                         ForEach(RefreshIntervalPreset.allCases) { preset in
@@ -230,7 +289,7 @@ private struct GeneralSettingsTab: View {
                         set: { viewModel.setLaunchAtLogin($0) }
                     )
                 )
-                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .font(.system(size: 13))
 
                 Divider().overlay(palette.divider)
 
@@ -240,7 +299,7 @@ private struct GeneralSettingsTab: View {
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
                             .foregroundColor(palette.primaryText)
                         Text(updateStatusText)
-                            .font(.system(size: 10.5, design: .rounded))
+                            .font(.system(size: 11))
                             .foregroundColor(palette.mutedText)
                     }
 
@@ -278,10 +337,10 @@ private struct GeneralSettingsTab: View {
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(mode.title)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(palette.primaryText)
                     Text(modeSubtitle(mode))
-                        .font(.system(size: 10, design: .rounded))
+                        .font(.system(size: 11))
                         .foregroundColor(palette.mutedText)
                         .lineLimit(1)
                 }
@@ -350,11 +409,43 @@ private struct ProvidersSettingsTab: View {
                 subtitle: "Antigravity connects locally via 127.0.0.1. External providers are strictly opt-in and store optional keys in macOS Keychain.",
                 palette: palette
             ) {
-                ForEach(Array(QuotaProviderID.allCases.enumerated()), id: \.element.id) { idx, provider in
+                ForEach(Array(viewModel.orderedAllProviders.enumerated()), id: \.element.id) { idx, provider in
                     if idx > 0 {
                         Divider().overlay(palette.divider)
                     }
                     providerRow(provider)
+                }
+            }
+
+            if viewModel.orderedEnabledProviders.count > 1 {
+                SettingsSectionCard(
+                    title: "Order",
+                    subtitle: "Sets the order of provider tabs and sections in the HUD and menu bar.",
+                    palette: palette
+                ) {
+                    let enabled = viewModel.orderedEnabledProviders
+                    ForEach(Array(enabled.enumerated()), id: \.element.id) { idx, provider in
+                        if idx > 0 { Divider().overlay(palette.divider) }
+                        HStack(spacing: DS.Space.s + 2) {
+                            Text("\(idx + 1)")
+                                .font(DS.Font.number(12, weight: .medium))
+                                .foregroundColor(palette.mutedText)
+                                .frame(width: 16)
+                            ProviderBadge(providerId: provider.rawValue, size: 22)
+                            Text(provider.displayName)
+                                .font(.system(size: 13))
+                                .foregroundColor(palette.primaryText)
+                            Spacer()
+                            Button { move(provider, by: -1) } label: { Image(systemName: "chevron.up") }
+                                .dsButton(.icon, palette: palette)
+                                .disabled(idx == 0)
+                                .help("Move up")
+                            Button { move(provider, by: 1) } label: { Image(systemName: "chevron.down") }
+                                .dsButton(.icon, palette: palette)
+                                .disabled(idx == enabled.count - 1)
+                                .help("Move down")
+                        }
+                    }
                 }
             }
 
@@ -371,7 +462,7 @@ private struct ProvidersSettingsTab: View {
                                 viewModel.showAllGroups()
                             }
                             .buttonStyle(.link)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .font(.system(size: 11, weight: .semibold))
                         }
                     }
 
@@ -389,11 +480,24 @@ private struct ProvidersSettingsTab: View {
                                 set: { _ in viewModel.toggleGroupVisibility(group.id) }
                             )
                         )
-                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 11.5, weight: .medium))
                     }
                 }
             }
         }
+    }
+
+    /// Moves an enabled provider past its enabled neighbour in the full ordering.
+    private func move(_ provider: QuotaProviderID, by delta: Int) {
+        let enabled = viewModel.orderedEnabledProviders
+        guard let pos = enabled.firstIndex(of: provider) else { return }
+        let targetPos = pos + delta
+        guard enabled.indices.contains(targetPos) else { return }
+        var all = viewModel.orderedAllProviders
+        guard let from = all.firstIndex(of: provider),
+              let to = all.firstIndex(of: enabled[targetPos]) else { return }
+        all.swapAt(from, to)
+        withAnimation(DS.Motion.standard) { viewModel.providerOrder = all }
     }
 
     private func providerRow(_ provider: QuotaProviderID) -> some View {
@@ -414,14 +518,14 @@ private struct ProvidersSettingsTab: View {
                 VStack(alignment: .leading, spacing: 1.5) {
                     HStack(spacing: 6) {
                         Text(provider.displayName)
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(palette.primaryText)
 
                         statusPill(isEnabled: isEnabled, status: status, hasKey: hasKey)
                     }
 
                     Text(authSourceDescription(for: provider))
-                        .font(.system(size: 10.5, design: .rounded))
+                        .font(.system(size: 11))
                         .foregroundColor(palette.mutedText)
                 }
 
@@ -435,7 +539,7 @@ private struct ProvidersSettingsTab: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .font(.system(size: 11, weight: .medium))
                 }
 
                 Toggle(
@@ -479,7 +583,7 @@ private struct ProvidersSettingsTab: View {
                             viewModel.saveManualProviderKey("", for: provider)
                         } label: {
                             Image(systemName: "trash")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -511,7 +615,7 @@ private struct ProvidersSettingsTab: View {
         }()
 
         return Text(label)
-            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+            .font(.system(size: 11, weight: .semibold))
             .foregroundColor(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
@@ -560,6 +664,53 @@ private struct AppearanceSettingsTab: View {
             }
 
             SettingsSectionCard(
+                title: "Layout",
+                subtitle: "Size and density of the Floating and Desktop widgets.",
+                palette: palette
+            ) {
+                HStack {
+                    Text("Width")
+                        .font(.system(size: 13))
+                        .foregroundColor(palette.primaryText)
+                    Spacer()
+                    Picker("Width", selection: $viewModel.widthPreset) {
+                        ForEach(HUDWidthPreset.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+                Divider().overlay(palette.divider)
+                HStack {
+                    Text("Density")
+                        .font(.system(size: 13))
+                        .foregroundColor(palette.primaryText)
+                    Spacer()
+                    Picker("Density", selection: $viewModel.density) {
+                        ForEach(HUDDensity.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+                Divider().overlay(palette.divider)
+                HStack(spacing: DS.Space.m) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Highlight lowest quota")
+                            .font(.system(size: 13))
+                            .foregroundColor(palette.primaryText)
+                        Text("Shows the quota closest to running out as a large summary at the top.")
+                            .font(.system(size: 11))
+                            .foregroundColor(palette.mutedText)
+                    }
+                    Spacer()
+                    Toggle("Highlight lowest quota", isOn: $viewModel.showHeroSummary)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+            }
+
+            SettingsSectionCard(
                 title: "Window Opacity",
                 subtitle: "Adjusts translucency for Floating and Desktop widget windows.",
                 palette: palette
@@ -588,7 +739,7 @@ private struct AppearanceSettingsTab: View {
 
                 if viewModel.displayMode == .menuBarOnly {
                     Text("Note: You are currently in Menu Bar Only mode. Switch to Floating or Desktop mode in General to see opacity changes on screen.")
-                        .font(.system(size: 10.5, design: .rounded))
+                        .font(.system(size: 11))
                         .foregroundColor(palette.mutedText)
                 }
             }
@@ -647,7 +798,7 @@ private struct AppearanceSettingsTab: View {
 
                 HStack {
                     Text(theme.title)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(palette.primaryText)
                     Spacer()
                     if isSelected {
@@ -688,14 +839,14 @@ private struct AlertsShortcutsSettingsTab: View {
                 palette: palette
             ) {
                 Toggle("Enable Smart Quota Alerts", isOn: $viewModel.quotaAlertsEnabled)
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .font(.system(size: 13))
 
                 if viewModel.quotaAlertsEnabled {
                     Divider().overlay(palette.divider)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Low Quota Threshold")
-                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(palette.primaryText)
 
                         Picker("Low Quota Threshold", selection: $viewModel.lowQuotaAlertThreshold) {
@@ -708,7 +859,7 @@ private struct AlertsShortcutsSettingsTab: View {
                     }
 
                     Toggle("Notify when quota resets to 100%", isOn: $viewModel.notifyOnQuotaReset)
-                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 11.5, weight: .medium))
                 }
             }
 
@@ -749,13 +900,13 @@ private struct AlertsShortcutsSettingsTab: View {
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 6) {
                     Text(title)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(palette.primaryText)
 
                     hotkeyStatusBadge(status)
                 }
                 Text(subtitle)
-                    .font(.system(size: 10.5, design: .rounded))
+                    .font(.system(size: 11))
                     .foregroundColor(palette.mutedText)
             }
 
@@ -782,7 +933,7 @@ private struct AlertsShortcutsSettingsTab: View {
         }()
 
         Text(text)
-            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+            .font(.system(size: 11, weight: .semibold))
             .foregroundColor(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
@@ -811,9 +962,9 @@ private struct AccountsSettingsTab: View {
                 ) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Enable Antigravity Account Switcher")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .font(.system(size: 12, weight: .semibold))
                         Text("Reads and updates your local Antigravity Keychain item only when enabled.")
-                            .font(.system(size: 10.5, design: .rounded))
+                            .font(.system(size: 11))
                             .foregroundColor(palette.mutedText)
                     }
                 }
@@ -825,7 +976,7 @@ private struct AccountsSettingsTab: View {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text("Sign in with your next Google account inside Antigravity. OrbitHUD will automatically detect and encrypt it into your vault.")
-                                .font(.system(size: 11, design: .rounded))
+                                .font(.system(size: 11))
                                 .foregroundColor(palette.secondaryText)
                             Spacer()
                             Button("Cancel") {
@@ -844,7 +995,7 @@ private struct AccountsSettingsTab: View {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundColor(palette.semanticWarning)
                                 Text(err)
-                                    .font(.system(size: 11, design: .rounded))
+                                    .font(.system(size: 11))
                                     .foregroundColor(palette.primaryText)
                                 Spacer()
                                 Button("Dismiss") { viewModel.clearAccountBannerMessages() }
@@ -866,7 +1017,7 @@ private struct AccountsSettingsTab: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundColor(palette.semanticHealthy)
                                 Text(notice)
-                                    .font(.system(size: 11, design: .rounded))
+                                    .font(.system(size: 11))
                                     .foregroundColor(palette.primaryText)
                                 Spacer()
                                 Button("Dismiss") { viewModel.clearAccountBannerMessages() }
@@ -919,7 +1070,7 @@ private struct AccountsSettingsTab: View {
 
                     if viewModel.savedAccounts.isEmpty {
                         Text("No saved profiles yet. Click \"Snapshot Current\" while signed into Antigravity.")
-                            .font(.system(size: 11, design: .rounded))
+                            .font(.system(size: 11))
                             .foregroundColor(palette.mutedText)
                             .padding(.top, 4)
                     } else {
@@ -945,7 +1096,7 @@ private struct AccountsSettingsTab: View {
                 ) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Mode")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .font(.system(size: 13))
                             .foregroundColor(palette.primaryText)
                         Picker("Smart Switch Mode", selection: $viewModel.accountSwitchMode) {
                             ForEach(AccountSwitchMode.allCases) { mode in
@@ -956,7 +1107,7 @@ private struct AccountsSettingsTab: View {
                         .labelsHidden()
 
                         Text(viewModel.accountSwitchMode.subtitle)
-                            .font(.system(size: 10.5, design: .rounded))
+                            .font(.system(size: 11))
                             .foregroundColor(palette.mutedText)
                     }
 
@@ -965,7 +1116,7 @@ private struct AccountsSettingsTab: View {
 
                         HStack {
                             Text("5h Trigger Threshold")
-                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .font(.system(size: 13))
                                 .foregroundColor(palette.primaryText)
                             Spacer()
                             Picker("Threshold", selection: $viewModel.accountSwitchThresholdPercent) {

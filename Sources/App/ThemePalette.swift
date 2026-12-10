@@ -4,32 +4,60 @@ import AppKit
 import AntigravityUsageCore
 #endif
 
-/// Semantic visual tokens for each resolved OrbitHUD glassmorphic theme.
+/// Semantic visual tokens for each resolved OrbitHUD theme ("Instrument Glass").
+///
+/// Rules:
+/// - Surfaces are low-contrast and flat (single hairline border, no gradient strokes).
+/// - Provider colors are only used for logos / identity dots.
+/// - Semantic colors (healthy / warning / critical) only communicate state.
 struct ThemePalette {
     let resolved: ResolvedHUDTheme
     let colorScheme: ColorScheme
     let nsAppearanceName: NSAppearance.Name
     let visualEffectMaterial: NSVisualEffectView.Material
+
+    // Window
     let windowGradient: [Color]
     let windowBorder: [Color]
+    let windowShadow: Color
+
+    // Surfaces
     let cardFill: Color
     let cardHoverFill: Color
     let cardBorder: [Color]
     let cardHoverBorder: [Color]
+    let surfaceInset: Color
+
+    // Text
     let primaryText: Color
     let secondaryText: Color
     let mutedText: Color
+
+    // Lines & tracks
     let trackFill: Color
     let divider: Color
+
+    // Controls
     let controlFill: Color
+    let controlHoverFill: Color
     let controlActiveFill: Color
     let controlBorder: Color
     let tabContainerFill: Color
     let tabActiveFill: Color
+    let tabActiveShadow: Color
+
+    // Semantic
     let semanticHealthy: Color
     let semanticWarning: Color
     let semanticCritical: Color
     let accentCyan: Color
+
+    // Brand
+    let logoTrack: Color
+    let logoCore: Color
+
+    /// Single hairline border color for surfaces.
+    var surfaceBorder: Color { cardBorder.first ?? divider }
 
     func semanticColor(for fraction: Double) -> Color {
         if fraction <= 0.15 {
@@ -41,120 +69,119 @@ struct ThemePalette {
         }
     }
 
+    /// Human label for a semantic level (used for accessibility).
+    func semanticLabel(for fraction: Double) -> String {
+        if fraction <= 0.15 { return "critical" }
+        if fraction <= 0.40 { return "low" }
+        return "healthy"
+    }
+
     static func forTheme(_ theme: ResolvedHUDTheme) -> ThemePalette {
         switch theme {
         case .obsidian:
+            let ink = Color.white
             return ThemePalette(
                 resolved: .obsidian,
                 colorScheme: .dark,
                 nsAppearanceName: .darkAqua,
                 visualEffectMaterial: .hudWindow,
-                windowGradient: [Color.white.opacity(0.08), Color.black.opacity(0.22)],
-                windowBorder: [Color.white.opacity(0.36), Color.white.opacity(0.12), Color.white.opacity(0.20)],
-                cardFill: Color.white.opacity(0.06),
-                cardHoverFill: Color.white.opacity(0.10),
-                cardBorder: [Color.white.opacity(0.20), Color.white.opacity(0.06), Color.white.opacity(0.02)],
-                cardHoverBorder: [Color.white.opacity(0.32), Color.white.opacity(0.10), Color.white.opacity(0.04)],
-                primaryText: .white,
-                secondaryText: Color.white.opacity(0.80),
-                mutedText: Color.white.opacity(0.55),
-                trackFill: Color.white.opacity(0.12),
-                divider: Color.white.opacity(0.12),
-                controlFill: Color.white.opacity(0.10),
-                controlActiveFill: Color.white.opacity(0.18),
-                controlBorder: Color.white.opacity(0.20),
-                tabContainerFill: Color.white.opacity(0.06),
-                tabActiveFill: Color.white.opacity(0.16),
-                semanticHealthy: Color(red: 0.24, green: 0.86, blue: 0.58),
-                semanticWarning: Color(red: 0.98, green: 0.72, blue: 0.22),
-                semanticCritical: Color(red: 1.0, green: 0.32, blue: 0.32),
-                accentCyan: Color(red: 0.22, green: 0.74, blue: 0.97)
+                windowGradient: [Color(red: 0.09, green: 0.10, blue: 0.12).opacity(0.62), Color(red: 0.04, green: 0.05, blue: 0.06).opacity(0.78)],
+                windowBorder: [ink.opacity(0.20), ink.opacity(0.07)],
+                windowShadow: Color.black.opacity(0.45),
+                cardFill: ink.opacity(0.045),
+                cardHoverFill: ink.opacity(0.075),
+                cardBorder: [ink.opacity(0.075)],
+                cardHoverBorder: [ink.opacity(0.13)],
+                surfaceInset: Color.black.opacity(0.18),
+                primaryText: ink.opacity(0.96),
+                secondaryText: ink.opacity(0.72),
+                mutedText: ink.opacity(0.52),
+                trackFill: ink.opacity(0.10),
+                divider: ink.opacity(0.08),
+                controlFill: ink.opacity(0.07),
+                controlHoverFill: ink.opacity(0.12),
+                controlActiveFill: ink.opacity(0.16),
+                controlBorder: ink.opacity(0.10),
+                tabContainerFill: Color.black.opacity(0.22),
+                tabActiveFill: ink.opacity(0.14),
+                tabActiveShadow: Color.black.opacity(0.30),
+                semanticHealthy: Color(red: 0.30, green: 0.85, blue: 0.60),
+                semanticWarning: Color(red: 0.98, green: 0.74, blue: 0.28),
+                semanticCritical: Color(red: 1.00, green: 0.40, blue: 0.40),
+                accentCyan: Color(red: 0.36, green: 0.78, blue: 0.98),
+                logoTrack: ink.opacity(0.16),
+                logoCore: .white
             )
 
         case .frost:
+            let ink = Color(red: 0.07, green: 0.09, blue: 0.14)
             return ThemePalette(
                 resolved: .frost,
                 colorScheme: .light,
                 nsAppearanceName: .aqua,
                 visualEffectMaterial: .popover,
-                windowGradient: [
-                    Color(red: 0.97, green: 0.98, blue: 1.0).opacity(0.76),
-                    Color(red: 0.91, green: 0.94, blue: 0.98).opacity(0.84)
-                ],
-                windowBorder: [
-                    Color.white.opacity(0.90),
-                    Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.14),
-                    Color.white.opacity(0.60)
-                ],
-                cardFill: Color.white.opacity(0.56),
-                cardHoverFill: Color.white.opacity(0.74),
-                cardBorder: [
-                    Color.white.opacity(0.85),
-                    Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.10),
-                    Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.06)
-                ],
-                cardHoverBorder: [
-                    Color.white.opacity(0.95),
-                    Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.18),
-                    Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.10)
-                ],
-                primaryText: Color(red: 0.06, green: 0.09, blue: 0.16),
-                secondaryText: Color(red: 0.18, green: 0.24, blue: 0.34),
-                mutedText: Color(red: 0.36, green: 0.43, blue: 0.54),
-                trackFill: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.11),
-                divider: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.12),
-                controlFill: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.07),
-                controlActiveFill: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.15),
-                controlBorder: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.16),
-                tabContainerFill: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.06),
-                tabActiveFill: Color.white.opacity(0.88),
-                semanticHealthy: Color(red: 0.02, green: 0.59, blue: 0.41),
-                semanticWarning: Color(red: 0.85, green: 0.47, blue: 0.02),
-                semanticCritical: Color(red: 0.86, green: 0.15, blue: 0.15),
-                accentCyan: Color(red: 0.01, green: 0.52, blue: 0.78)
+                windowGradient: [Color(red: 0.98, green: 0.985, blue: 1.0).opacity(0.74), Color(red: 0.94, green: 0.955, blue: 0.975).opacity(0.86)],
+                windowBorder: [Color.white.opacity(0.85), ink.opacity(0.10)],
+                windowShadow: ink.opacity(0.18),
+                cardFill: Color.white.opacity(0.58),
+                cardHoverFill: Color.white.opacity(0.80),
+                cardBorder: [ink.opacity(0.07)],
+                cardHoverBorder: [ink.opacity(0.12)],
+                surfaceInset: ink.opacity(0.04),
+                primaryText: ink,
+                secondaryText: ink.opacity(0.70),
+                mutedText: ink.opacity(0.54),
+                trackFill: ink.opacity(0.08),
+                divider: ink.opacity(0.08),
+                controlFill: ink.opacity(0.05),
+                controlHoverFill: ink.opacity(0.09),
+                controlActiveFill: ink.opacity(0.12),
+                controlBorder: ink.opacity(0.10),
+                tabContainerFill: ink.opacity(0.06),
+                tabActiveFill: Color.white.opacity(0.95),
+                tabActiveShadow: ink.opacity(0.12),
+                semanticHealthy: Color(red: 0.05, green: 0.58, blue: 0.40),
+                semanticWarning: Color(red: 0.80, green: 0.46, blue: 0.02),
+                semanticCritical: Color(red: 0.84, green: 0.16, blue: 0.18),
+                accentCyan: Color(red: 0.02, green: 0.50, blue: 0.78),
+                logoTrack: ink.opacity(0.12),
+                logoCore: ink
             )
 
         case .midnight:
+            let ink = Color(red: 0.93, green: 0.95, blue: 1.0)
+            let blue = Color(red: 0.55, green: 0.70, blue: 1.0)
             return ThemePalette(
                 resolved: .midnight,
                 colorScheme: .dark,
                 nsAppearanceName: .darkAqua,
                 visualEffectMaterial: .hudWindow,
-                windowGradient: [
-                    Color(red: 0.10, green: 0.16, blue: 0.36).opacity(0.76),
-                    Color(red: 0.05, green: 0.07, blue: 0.20).opacity(0.88)
-                ],
-                windowBorder: [
-                    Color(red: 0.49, green: 0.83, blue: 0.99).opacity(0.42),
-                    Color(red: 0.51, green: 0.55, blue: 0.97).opacity(0.18),
-                    Color(red: 0.49, green: 0.83, blue: 0.99).opacity(0.24)
-                ],
-                cardFill: Color(red: 0.35, green: 0.48, blue: 0.96).opacity(0.10),
-                cardHoverFill: Color(red: 0.35, green: 0.48, blue: 0.96).opacity(0.16),
-                cardBorder: [
-                    Color(red: 0.56, green: 0.76, blue: 1.0).opacity(0.26),
-                    Color(red: 0.51, green: 0.55, blue: 0.97).opacity(0.10),
-                    Color.white.opacity(0.04)
-                ],
-                cardHoverBorder: [
-                    Color(red: 0.56, green: 0.76, blue: 1.0).opacity(0.40),
-                    Color(red: 0.51, green: 0.55, blue: 0.97).opacity(0.16),
-                    Color.white.opacity(0.08)
-                ],
-                primaryText: Color(red: 0.95, green: 0.97, blue: 1.0),
-                secondaryText: Color(red: 0.78, green: 0.85, blue: 0.98),
-                mutedText: Color(red: 0.58, green: 0.68, blue: 0.86),
-                trackFill: Color(red: 0.56, green: 0.76, blue: 1.0).opacity(0.16),
-                divider: Color(red: 0.56, green: 0.76, blue: 1.0).opacity(0.16),
-                controlFill: Color(red: 0.56, green: 0.76, blue: 1.0).opacity(0.12),
-                controlActiveFill: Color(red: 0.38, green: 0.65, blue: 0.98).opacity(0.24),
-                controlBorder: Color(red: 0.56, green: 0.76, blue: 1.0).opacity(0.24),
-                tabContainerFill: Color(red: 0.35, green: 0.48, blue: 0.96).opacity(0.12),
-                tabActiveFill: Color(red: 0.38, green: 0.65, blue: 0.98).opacity(0.26),
-                semanticHealthy: Color(red: 0.24, green: 0.89, blue: 0.64),
-                semanticWarning: Color(red: 0.99, green: 0.75, blue: 0.26),
-                semanticCritical: Color(red: 1.0, green: 0.36, blue: 0.42),
-                accentCyan: Color(red: 0.38, green: 0.82, blue: 1.0)
+                windowGradient: [Color(red: 0.08, green: 0.11, blue: 0.24).opacity(0.80), Color(red: 0.04, green: 0.05, blue: 0.14).opacity(0.90)],
+                windowBorder: [blue.opacity(0.30), blue.opacity(0.10)],
+                windowShadow: Color.black.opacity(0.50),
+                cardFill: blue.opacity(0.07),
+                cardHoverFill: blue.opacity(0.11),
+                cardBorder: [blue.opacity(0.12)],
+                cardHoverBorder: [blue.opacity(0.20)],
+                surfaceInset: Color.black.opacity(0.20),
+                primaryText: ink.opacity(0.97),
+                secondaryText: ink.opacity(0.74),
+                mutedText: Color(red: 0.62, green: 0.70, blue: 0.88),
+                trackFill: blue.opacity(0.14),
+                divider: blue.opacity(0.12),
+                controlFill: blue.opacity(0.10),
+                controlHoverFill: blue.opacity(0.16),
+                controlActiveFill: blue.opacity(0.22),
+                controlBorder: blue.opacity(0.16),
+                tabContainerFill: Color.black.opacity(0.24),
+                tabActiveFill: blue.opacity(0.24),
+                tabActiveShadow: Color.black.opacity(0.30),
+                semanticHealthy: Color(red: 0.32, green: 0.88, blue: 0.66),
+                semanticWarning: Color(red: 0.99, green: 0.77, blue: 0.32),
+                semanticCritical: Color(red: 1.00, green: 0.44, blue: 0.48),
+                accentCyan: Color(red: 0.45, green: 0.82, blue: 1.0),
+                logoTrack: blue.opacity(0.20),
+                logoCore: .white
             )
         }
     }
@@ -164,14 +191,13 @@ struct ThemePalette {
 /// indigo-sky inner orbital arc, and luminous 4-point center core).
 struct OrbitHUDLogoVectorView: View {
     var size: CGFloat = 16
+    var palette: ThemePalette = .forTheme(.obsidian)
 
     var body: some View {
         ZStack {
-            // Outer orbital track
             Circle()
-                .stroke(Color.white.opacity(0.16), lineWidth: size * 0.11)
+                .stroke(palette.logoTrack, lineWidth: size * 0.11)
 
-            // Outer active orbital arc (Emerald -> Cyan)
             Circle()
                 .trim(from: 0, to: 0.78)
                 .stroke(
@@ -187,7 +213,6 @@ struct OrbitHUDLogoVectorView: View {
                 )
                 .rotationEffect(.degrees(-90))
 
-            // Inner active orbital arc (Sky -> Indigo)
             Circle()
                 .trim(from: 0, to: 0.68)
                 .stroke(
@@ -204,12 +229,12 @@ struct OrbitHUDLogoVectorView: View {
                 .frame(width: size * 0.66, height: size * 0.66)
                 .rotationEffect(.degrees(-45))
 
-            // Center 4-point sparkle core
             OrbitHUDSparkleCoreShape()
-                .fill(Color.white)
+                .fill(palette.logoCore)
                 .frame(width: size * 0.42, height: size * 0.42)
         }
         .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 

@@ -57,39 +57,94 @@ enum OrbitHUDOfficialLogo {
 }
 
 /// Dedicated observed view for the MenuBarExtra label using OrbitHUD's own SVG logo.
+/// Menu bar label. With "Lowest per provider" it shows one item per provider, e.g. `◎ ⋀ 68%  ✳ 12%`;
+/// a provider whose limits are all used up shows its reset countdown (`✳ ↻52m`) instead of a useless 0%.
+///
+/// `MenuBarExtra` only renders plain labels faithfully, so the whole strip is drawn into one template
+/// `NSImage` — it adapts to light/dark menu bars and highlight like any system item.
 struct MenuBarLiveLabelView: View {
     @ObservedObject var viewModel: UsageViewModel
 
-    private var resolvedPrimary: ResolvedPrimaryQuota? {
-        viewModel.resolvedPrimaryQuota
-    }
-
-    private var displayPercentage: Int? {
-        resolvedPrimary?.percentage ?? viewModel.snapshot.primaryQuotaPercentage
-    }
-
-    private var helpText: String {
-        if let primary = resolvedPrimary {
-            let modeTag = primary.isPinned ? "Pinned" : "Auto Lowest"
-            return "OrbitHUD · \(primary.fullLabel): \(primary.percentage)% (\(modeTag))"
-        }
-        return "OrbitHUD"
-    }
-
     var body: some View {
-        HStack(spacing: 4) {
+        // No TimelineView here: inside a MenuBarExtra label it drives an endless update loop.
+        // The view model republishes on every poll, which keeps the countdown current.
+        let items = viewModel.menuBarQuotas
+        let now = Date()
+        Image(nsImage: Self.renderStrip(items: items, now: now))
+            .help(helpText(items: items, now: now))
+    }
+
+    private func helpText(items: [ResolvedPrimaryQuota], now: Date) -> String {
+        guard !items.isEmpty else { return "OrbitHUD" }
+        let lines = items.map { item -> String in
+            if item.isExhausted {
+                return "\(item.fullLabel): used up" + (Self.countdown(until: item.resetTime, now: now).map { " · back in \($0)" } ?? "")
+            }
+            return "\(item.fullLabel): \(item.percentage)%"
+        }
+        return (["OrbitHUD"] + lines).joined(separator: "\n")
+    }
+
+    static func countdown(until date: Date?, now: Date) -> String? {
+        guard let date else { return nil }
+        let seconds = Int(date.timeIntervalSince(now))
+        guard seconds > 0 else { return "soon" }
+        let days = seconds / 86400, hours = (seconds % 86400) / 3600, minutes = (seconds % 3600) / 60
+        if days > 0 { return "\(days)d" }
+        if hours > 0 { return minutes > 0 && hours < 10 ? "\(hours)h\(minutes)m" : "\(hours)h" }
+        return "\(max(minutes, 1))m"
+    }
+
+    /// MenuBarExtra re-evaluates the label whenever its image is set; handing it a fresh
+    /// NSImage every time causes an endless update loop. Reuse the image until its content changes.
+    @MainActor private static var cachedStrip: (key: String, image: NSImage)?
+
+    @MainActor
+    static func renderStrip(items: [ResolvedPrimaryQuota], now: Date) -> NSImage {
+        let key = items.map { item in
+            item.isExhausted
+                ? "\(item.providerId)|x|\(countdown(until: item.resetTime, now: now) ?? "-")"
+                : "\(item.providerId)|\(item.percentage)"
+        }.joined(separator: ",") + "@\(NSScreen.main?.backingScaleFactor ?? 2)"
+        if let cached = cachedStrip, cached.key == key { return cached.image }
+        let image = makeStrip(items: items, now: now)
+        cachedStrip = (key, image)
+        return image
+    }
+
+    @MainActor
+    private static func makeStrip(items: [ResolvedPrimaryQuota], now: Date) -> NSImage {
+        let showProviderGlyphs = Set(items.map(\.providerId)).count > 1
+        let strip = HStack(spacing: 7) {
             Image(nsImage: OrbitHUDOfficialLogo.menuBarImage)
-            if let pct = displayPercentage {
-                Text("\(pct)%")
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-            } else {
+                .renderingMode(.template)
+            if items.isEmpty {
                 Text("--%")
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+            } else {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: 3) {
+                        if showProviderGlyphs {
+                            ProviderLogoView(providerId: item.providerId, size: 11, color: .black)
+                        }
+                        if item.isExhausted {
+                            Text("↻" + (countdown(until: item.resetTime, now: now) ?? "–"))
+                        } else {
+                            Text("\(item.percentage)%")
+                        }
+                    }
+                }
             }
         }
-        .help(helpText)
+        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+        .foregroundColor(.black)
+        .padding(.vertical, 1)
+        .environment(\.colorScheme, .light)
+
+        let renderer = ImageRenderer(content: strip)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        let image = renderer.nsImage ?? OrbitHUDOfficialLogo.menuBarImage
+        image.isTemplate = true
+        return image
     }
 }
 

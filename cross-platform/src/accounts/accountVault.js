@@ -133,6 +133,15 @@ function formatResetCountdown(resetIso, nowMs = Date.now()) {
   return `Resets in ${Math.max(mins, 1)}m`;
 }
 
+/**
+ * Compact countdown for narrow columns, same format as the quota rows:
+ * "4d 3h", "1h 11m", "52m", or "full" once the limit is at 100% / has refilled.
+ */
+function formatShortCountdown(percent, resetIso, nowMs = Date.now()) {
+  if (Number(percent) >= 100) return "full";
+  return formatCompactResetDuration(resetIso, nowMs) || "full";
+}
+
 function computeEffectiveProfile(profile, nowMs = Date.now()) {
   let fhFrac = typeof profile.fiveHourFraction === "number" ? profile.fiveHourFraction : 1.0;
   const fhResetMs = profile.fiveHourResetTime ? Date.parse(profile.fiveHourResetTime) : null;
@@ -170,9 +179,11 @@ function computeEffectiveProfile(profile, nowMs = Date.now()) {
     effectiveFiveHourFraction: fhFrac,
     effectiveFiveHourPercent: fiveHourPercent,
     fiveHourCountdownText: formatResetCountdown(profile.fiveHourResetTime, nowMs),
+    fiveHourShortCountdown: formatShortCountdown(fiveHourPercent, profile.fiveHourResetTime, nowMs),
     effectiveWeeklyFraction: wkFrac,
     effectiveWeeklyPercent: weeklyPercent,
     weeklyCountdownText: formatResetCountdown(profile.weeklyResetTime, nowMs),
+    weeklyShortCountdown: formatShortCountdown(weeklyPercent, profile.weeklyResetTime, nowMs),
     status,
   };
 }
@@ -1003,6 +1014,7 @@ module.exports = {
   sortProfilesByWorthwhileness,
   extractDualQuota,
   formatResetCountdown,
+  formatShortCountdown,
   computeAggregatedAccountsUsage,
   formatAccountUnits,
 };
