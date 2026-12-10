@@ -46,3 +46,57 @@ public enum HUDTheme: String, CaseIterable, Codable, Identifiable, Equatable, Se
         }
     }
 }
+
+/// Width presets for the floating / desktop HUD.
+public enum HUDWidthPreset: String, CaseIterable, Codable, Identifiable, Equatable, Sendable {
+    case narrow = "narrow"
+    case regular = "regular"
+    case wide = "wide"
+
+    public var id: String { rawValue }
+
+    public static let defaultPreset: HUDWidthPreset = .regular
+
+    public var title: String {
+        switch self {
+        case .narrow: return "Narrow"
+        case .regular: return "Regular"
+        case .wide: return "Wide"
+        }
+    }
+
+    public var points: Double {
+        switch self {
+        case .narrow: return 320
+        case .regular: return 360
+        case .wide: return 420
+        }
+    }
+
+    public static func sanitized(_ raw: String?) -> HUDWidthPreset {
+        guard let raw, let parsed = HUDWidthPreset(rawValue: raw) else { return defaultPreset }
+        return parsed
+    }
+}
+
+/// Row density for HUD lists.
+public enum HUDDensity: String, CaseIterable, Codable, Identifiable, Equatable, Sendable {
+    case comfortable = "comfortable"
+    case compact = "compact"
+
+    public var id: String { rawValue }
+
+    public static let defaultDensity: HUDDensity = .comfortable
+
+    public var title: String {
+        switch self {
+        case .comfortable: return "Comfortable"
+        case .compact: return "Compact"
+        }
+    }
+
+    public static func sanitized(_ raw: String?) -> HUDDensity {
+        guard let raw, let parsed = HUDDensity(rawValue: raw) else { return defaultDensity }
+        return parsed
+    }
+}

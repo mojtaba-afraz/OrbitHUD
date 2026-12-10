@@ -1,25 +1,34 @@
 "use strict";
 
-const modeBtn = document.getElementById("mode-btn");
-const modeBtnText = document.getElementById("mode-btn-text");
-const modeBadge = document.getElementById("mode-badge");
-const analyticsBtn = document.getElementById("analytics-btn");
-const layoutBtn = document.getElementById("layout-btn");
+// OrbitHUD widget renderer (Windows / Linux / macOS Electron build).
+// Layout and behaviour mirror the native macOS widget: a header with freshness,
+// provider tabs, an optional "closest to running out" hero, per-provider sections of
+// quota rows, the accounts pool, a compact pill, and a drag-to-reorder arrange mode.
+
+const widgetCard = document.getElementById("widget-card");
+const hudHeader = document.getElementById("hud-header");
+const arrangeBar = document.getElementById("arrange-bar");
+const arrangeDoneBtn = document.getElementById("arrange-done-btn");
 const refreshBtn = document.getElementById("refresh-btn");
 const menuBtn = document.getElementById("menu-btn");
-const quitBtn = document.getElementById("quit-btn");
 const providerTabsEl = document.getElementById("provider-tabs");
 const updateBanner = document.getElementById("update-banner");
 const smartSwitchBanner = document.getElementById("smart-switch-banner");
 const accountBadgeBtn = document.getElementById("account-badge-btn");
 const bentoContainer = document.getElementById("bento-container");
 const analyticsDrawerEl = document.getElementById("analytics-drawer");
-const widgetCard = document.getElementById("widget-card");
+const statusDot = document.getElementById("status-dot");
+const freshnessText = document.getElementById("freshness-text");
+const analyticsBtn = null; // the analytics toggle lives in the ⋯ menu
+
+const EXHAUSTED_THRESHOLD = 0.005;
+const ACCOUNTS_SECTION_ID = "accounts";
+
+let latestRenderState = null;
 let latestUpdateState = null;
+let latestAccountSwitcher = null;
 let currentResolvedTheme = "obsidian";
 let isAccountPoolExpanded = true;
-let latestAccountSwitcher = null;
-let latestRenderState = null;
 let latestProviderMeta = {
   antigravity: { id: "antigravity", name: "Antigravity", shortName: "AGY", accentColor: "#3DDB94" },
   "claude-code": { id: "claude-code", name: "Claude Code", shortName: "CC", accentColor: "#E8926B" },
@@ -30,50 +39,163 @@ let latestProviderMeta = {
   gemini: { id: "gemini", name: "Gemini", shortName: "GEM", accentColor: "#60A5FA" },
 };
 
+// ---------- Small helpers ----------
+
 function semanticColor(fraction) {
-  const isLight = currentResolvedTheme === "frost";
-  if (fraction <= 0.15) return isLight ? "#DC2626" : "#FF5252";
-  if (fraction <= 0.4) return isLight ? "#D97706" : "#FAB838";
-  return isLight ? "#059669" : "#3DDB94";
+  if (fraction <= 0.15) return "var(--critical)";
+  if (fraction <= 0.4) return "var(--warning)";
+  return "var(--healthy)";
 }
 
-function renderCircularGauge(fraction, size = 46, strokeWidth = 4.5, showText = true) {
-  const clamped = Math.min(Math.max(fraction, 0.02), 1.0);
-  const pct = Math.round(fraction * 100);
-  const radius = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference * (1 - clamped);
-  const color = semanticColor(fraction);
-  const trackStroke =
-    currentResolvedTheme === "frost" ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.18)";
+function bucketFraction(b) {
+  if (typeof b?.remainingFraction === "number") return b.remainingFraction;
+  return (b?.remainingPercentage ?? 100) / 100;
+}
 
+function bucketPercent(b) {
+  if (typeof b?.remainingPercentage === "number") return b.remainingPercentage;
+  return Math.round(bucketFraction(b) * 100);
+}
+
+function windowRank(window) {
+  const w = String(window || "").toLowerCase();
+  if (w === "5h" || w === "5hr" || w === "five_hour") return 0;
+  if (w === "daily" || w === "1d") return 1;
+  if (w === "weekly" || w === "7d") return 2;
+  if (w === "monthly" || w === "30d") return 3;
+  return 4;
+}
+
+/** Same short window names as the macOS rows: 5h, Day, Week, Month. */
+function windowShort(bucket) {
+  switch (windowRank(bucket?.window)) {
+    case 0:
+      return "5h";
+    case 1:
+      return "Day";
+    case 2:
+      return "Week";
+    case 3:
+      return "Month";
+    default:
+      return bucket?.windowLabel || bucket?.displayName || "Limit";
+  }
+}
+
+function resetLabel(bucket) {
+  if (bucketPercent(bucket) >= 100) return "full";
+  return bucket?.resetDuration || "—";
+}
+
+function providerName(pid) {
+  return latestProviderMeta[pid]?.name || pid;
+}
+
+function providerAccent(pid) {
+  return latestProviderMeta[pid]?.accentColor || "#94A3B8";
+}
+
+function glyph(pid, size = 12) {
+  return `<span class="row-glyph" style="color:${providerAccent(pid)}">${renderProviderIconSvg(pid, size)}</span>`;
+}
+
+function ringSvg(fraction, size, stroke, labelHtml = "") {
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const f = Math.min(Math.max(fraction, 0), 1);
+  // No sliver at 0%: an empty ring reads as "used up", a tiny arc reads as a bug.
+  const arc =
+    f > EXHAUSTED_THRESHOLD
+      ? `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${semanticColor(f)}" stroke-width="${stroke}" stroke-linecap="round" stroke-dasharray="${(c * f).toFixed(2)} ${c.toFixed(2)}" />`
+      : "";
   return `
-    <div class="gauge-wrap" style="width:${size}px;height:${size}px">
-      <svg class="gauge-svg" viewBox="0 0 ${size} ${size}">
-        <circle
-          cx="${size / 2}"
-          cy="${size / 2}"
-          r="${radius}"
-          fill="none"
-          stroke="${trackStroke}"
-          stroke-width="${strokeWidth}"
-        />
-        <circle
-          cx="${size / 2}"
-          cy="${size / 2}"
-          r="${radius}"
-          fill="none"
-          stroke="${color}"
-          stroke-width="${strokeWidth}"
-          stroke-linecap="round"
-          stroke-dasharray="${circumference.toFixed(2)}"
-          stroke-dashoffset="${offset.toFixed(2)}"
-        />
+    <div class="ring" style="width:${size}px;height:${size}px">
+      <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" aria-hidden="true">
+        <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="var(--track)" stroke-width="${stroke}" />
+        ${arc}
       </svg>
-      ${showText ? `<div class="gauge-pct">${pct}<small>%</small></div>` : ""}
-    </div>
-  `;
+      ${labelHtml ? `<div class="ring-label">${labelHtml}</div>` : ""}
+    </div>`;
 }
+
+const ICONS = {
+  hourglass: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></svg>`,
+  reset: `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66"/><polyline points="4 4 4 9 9 9"/></svg>`,
+  grip: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="5" y1="8" x2="19" y2="8"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="16" x2="19" y2="16"/></svg>`,
+  chevron: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`,
+  people: `<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M9 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm8 1a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm-8 2c-3.33 0-6 1.67-6 3.75V20h12v-2.25C15 15.67 12.33 14 9 14Zm8 .5c-.53 0-1.03.06-1.5.17 1.24.9 2 2.13 2 3.58V20H22v-1.75c0-1.93-2.24-3.75-5-3.75Z"/></svg>`,
+  download: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>`,
+  swap: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></svg>`,
+  warning: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 10v5M12 18h.01"/></svg>`,
+  expand: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>`,
+  dots: `<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>`,
+  up: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`,
+};
+
+function bannerHtml({ tone = "info", icon = "", title, message = "", actions = "", progress = null }) {
+  return `
+    <div class="banner" data-tone="${tone}">
+      ${icon ? `<span class="banner-icon">${icon}</span>` : ""}
+      <div class="banner-text">
+        <span class="banner-title">${escapeHtml(title)}</span>
+        ${message ? `<span class="banner-message">${escapeHtml(message)}</span>` : ""}
+        ${progress !== null ? `<div class="banner-progress"><div style="width:${progress}%"></div></div>` : ""}
+      </div>
+      ${actions ? `<div class="banner-actions">${actions}</div>` : ""}
+    </div>`;
+}
+
+function on(id, handler) {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handler(e);
+    });
+  }
+}
+
+// ---------- Quota selection (same rule as the tray / macOS) ----------
+
+/** Lowest bucket that still has room; if everything is used up, the one back soonest. */
+function lowestUsable(groups) {
+  let best = null;
+  let soonest = null;
+  for (const group of groups) {
+    for (const bucket of group.buckets || []) {
+      const f = bucketFraction(bucket);
+      if (f > EXHAUSTED_THRESHOLD) {
+        if (
+          !best ||
+          f < best.f - 0.0001 ||
+          (Math.abs(f - best.f) <= 0.0001 && windowRank(bucket.window) < windowRank(best.bucket.window))
+        ) {
+          best = { group, bucket, f };
+        }
+      } else {
+        const t = Date.parse(bucket.resetTime || "") || Infinity;
+        if (!soonest || t < soonest.t) soonest = { group, bucket, t };
+      }
+    }
+  }
+  if (best) return { ...best, isExhausted: false };
+  if (soonest) return { ...soonest, isExhausted: true };
+  return null;
+}
+
+function exhaustedBuckets(groups) {
+  const out = [];
+  for (const group of groups) {
+    for (const bucket of group.buckets || []) {
+      if (bucketFraction(bucket) <= EXHAUSTED_THRESHOLD) {
+        out.push({ group, bucket, t: Date.parse(bucket.resetTime || "") || Infinity });
+      }
+    }
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+// ---------- Carried over: icons, avatars, analytics drawer ----------
 
 function shortWindowPrefix(bucket) {
   const w = (bucket?.window || "").toLowerCase();
@@ -135,71 +257,6 @@ function renderProviderIconSvg(providerId, size = 12) {
   }
   // Official Google Antigravity arch glyph (from assets/antigravity-logo.svg)
   return `<svg class="provider-svg" viewBox="0 0 113 113" width="${size}" height="${size}" fill="currentColor" aria-hidden="true"><path d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"/></svg>`;
-}
-
-function renderProviderBadge(providerId, showBadge) {
-  if (!showBadge) return "";
-  const pid = providerId || "antigravity";
-  const meta = latestProviderMeta[pid] || { name: pid, accentColor: "#94A3B8" };
-  return `<span class="provider-icon-badge" title="${meta.name}" style="color:${meta.accentColor};border-color:${meta.accentColor}44;background:${meta.accentColor}1a">${renderProviderIconSvg(pid, 11)}</span>`;
-}
-
-function renderProviderTabs(enabledProviders, activeFilter, providerStatuses, isCompact) {
-  if (!providerTabsEl) return;
-  if (isCompact || !Array.isArray(enabledProviders) || enabledProviders.length <= 1) {
-    providerTabsEl.classList.add("hidden");
-    providerTabsEl.innerHTML = "";
-    return;
-  }
-
-  providerTabsEl.classList.remove("hidden");
-  const tabs = [
-    { id: "all", label: "All", iconHtml: "" },
-    ...enabledProviders.map((id) => {
-      const meta = latestProviderMeta[id] || { name: id, accentColor: "#94A3B8" };
-      const st = providerStatuses?.[id]?.status;
-      const iconColor =
-        st === "auth_required" || st === "rate_limited"
-          ? "#FAB838"
-          : st === "disconnected"
-          ? "rgba(255,255,255,0.35)"
-          : meta.accentColor;
-      const shortTab =
-        id === "claude-code"
-          ? "Claude"
-          : id === "codex"
-          ? "Codex"
-          : id === "github-copilot"
-          ? "Copilot"
-          : meta.name;
-      return {
-        id,
-        label: shortTab,
-        iconHtml: `<span class="provider-tab-icon" style="color:${iconColor}">${renderProviderIconSvg(id, 10.5)}</span>`,
-      };
-    }),
-  ];
-
-  providerTabsEl.innerHTML = tabs
-    .map(
-      (t) => `
-      <button class="provider-tab ${activeFilter === t.id ? "active" : ""}" data-provider-filter="${t.id}">
-        ${t.iconHtml}
-        <span>${t.label}</span>
-      </button>
-    `
-    )
-    .join("");
-
-  providerTabsEl.querySelectorAll(".provider-tab").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const target = btn.getAttribute("data-provider-filter");
-      if (target && window.antigravityWidget.setProviderFilter) {
-        window.antigravityWidget.setProviderFilter(target);
-      }
-    });
-  });
 }
 
 const ACCOUNT_COLOR_HEX = {
@@ -276,616 +333,6 @@ function renderAccountAvatarBadge(item, size = 22) {
       ${iconSvg || `<span style="font-size:${Math.max(Math.round(size * 0.45), 9)}px;font-weight:700">${initial}</span>`}
     </span>
   `;
-}
-
-function renderPlanPill(plan) {
-  const clean = String(plan || "Free").trim() || "Free";
-  const lower = clean.toLowerCase();
-  const tierClass = lower.includes("ultra")
-    ? "ultra"
-    : lower.includes("pro") || lower.includes("plus") || lower.includes("team") || lower.includes("enterprise")
-    ? "pro"
-    : "free";
-  return `<span class="acct-plan-pill ${tierClass}">${escapeHtml(clean)}</span>`;
-}
-
-function renderAggregateAccountsCard(aggregate, isExpanded, isSwitching) {
-  if (!aggregate) return "";
-  const fhColor = semanticColor(aggregate.fiveHourAverageFraction);
-  const wkColor = semanticColor(aggregate.weeklyAverageFraction);
-  const usableColor = aggregate.usableAccountsCount > 0 ? "var(--runway-safe)" : "var(--text-muted)";
-
-  const chipsHtml = [
-    `<span class="aggregate-chip"><span class="aggregate-dot" style="background:${usableColor}"></span>${aggregate.usableAccountsCount}/${aggregate.totalAccounts} usable</span>`,
-    aggregate.cooldownCount > 0
-      ? `<span class="aggregate-chip"><span class="aggregate-dot" style="background:var(--runway-warn)"></span>${aggregate.cooldownCount} cooldown</span>`
-      : "",
-    aggregate.needsReloginCount > 0
-      ? `<span class="aggregate-chip"><span class="aggregate-dot" style="background:var(--runway-crit)"></span>${aggregate.needsReloginCount} re-login</span>`
-      : "",
-    aggregate.fiveHourAveragePercent < 100 && aggregate.formattedNextFiveHourReset
-      ? `<span class="aggregate-reset">↻ ${escapeHtml(aggregate.formattedNextFiveHourReset)}</span>`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
-
-  const nestedChildrenHtml = isExpanded
-    ? `
-      <div class="aggregate-divider"></div>
-      <div class="aggregate-nested-drawer">
-        <div class="aggregate-tree-rail"></div>
-        <div class="aggregate-nested-list">
-          ${(aggregate.accounts || [])
-            .map((item) => {
-              const isRelogin = item.status === "needs_relogin";
-              const statusClass =
-                item.status === "active"
-                  ? "active"
-                  : item.status === "ready"
-                  ? "ready"
-                  : item.status === "cooldown"
-                  ? "cooldown"
-                  : "relogin";
-              const statusTitle =
-                item.status === "active"
-                  ? "Active"
-                  : item.status === "ready"
-                  ? "Ready"
-                  : item.status === "cooldown"
-                  ? "Cooldown"
-                  : "Re-login";
-              const showSwitch = !item.isActive && !isRelogin && item.fiveHourPercent > 0 && item.weeklyPercent > 0;
-              const fhBarColor = semanticColor(item.fiveHourFraction);
-
-              const rightTopHtml = showSwitch
-                ? `<button class="aggregate-acct-switch" data-pool-switch="${escapeHtml(item.id)}" ${isSwitching ? "disabled" : ""}>Switch</button>`
-                : !isRelogin
-                ? `<span class="acct-usage-fh" style="color:${fhBarColor}">5h ${item.fiveHourPercent}%</span>`
-                : "";
-
-              const metaParts = [];
-              if (showSwitch) metaParts.push(`5h ${item.fiveHourPercent}%`);
-              if (item.fiveHourShortReset) metaParts.push(`5h ↻ ${escapeHtml(item.fiveHourShortReset)}`);
-              metaParts.push(`Wk ${item.weeklyPercent}%`);
-              if (item.weeklyShortReset && item.weeklyPercent < 100) {
-                metaParts.push(`Wk ↻ ${escapeHtml(item.weeklyShortReset)}`);
-              }
-
-              const bottomHtml = isRelogin
-                ? `<div class="acct-usage-relogin-msg">Session expired — sign in to restore</div>`
-                : `
-                  <div class="acct-nested-metrics-row">
-                    <div class="glass-bar-track acct-nested-bar">
-                      <div class="glass-bar-fill" style="width:${Math.max(item.fiveHourPercent, 4)}%;background:${fhBarColor}"></div>
-                    </div>
-                    <span class="acct-nested-meta">${metaParts.join(" · ")}</span>
-                  </div>
-                `;
-
-              return `
-                <div class="account-nested-row ${item.isActive ? "is-active" : ""}">
-                  ${renderAccountAvatarBadge(item, 23)}
-                  <div class="acct-usage-details">
-                    <div class="acct-usage-top">
-                      <div class="acct-usage-title-wrap">
-                        <span class="acct-usage-title ${item.isActive ? "active" : ""}" title="${escapeHtml(item.email)}">${escapeHtml(item.label)}</span>
-                        ${item.isRecommended ? `<span class="acct-best-pill" title="Most worthwhile account right now">★ Best</span>` : ""}
-                        ${renderPlanPill(item.plan)}
-                        <span class="acct-status-pill ${statusClass}">${statusTitle}</span>
-                      </div>
-                      ${rightTopHtml}
-                    </div>
-                    ${bottomHtml}
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      </div>
-    `
-    : "";
-
-  return `
-    <div class="bento-card aggregate-card">
-      <button id="aggregate-accounts-toggle" class="aggregate-toggle" type="button" aria-expanded="${isExpanded ? "true" : "false"}">
-        <div class="bento-hero">
-          ${renderCircularGauge(aggregate.fiveHourAverageFraction, 46, 4.5, true)}
-          <div class="hero-details">
-            <div class="hero-top-row">
-              <div class="hero-title-wrap">
-                <span class="aggregate-icon-badge" title="All Saved Accounts">
-                  <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
-                    <path d="M9 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4Zm8 1a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm-8 2c-3.33 0-6 1.67-6 3.75V20h12v-2.25C15 15.67 12.33 14 9 14Zm8 .5c-.53 0-1.03.06-1.5.17 1.24.9 2 2.13 2 3.58V20H22v-1.75c0-1.93-2.24-3.75-5-3.75Z"/>
-                  </svg>
-                </span>
-                <span class="hero-title">All Accounts</span>
-                <span class="aggregate-count-pill">${aggregate.totalAccounts}</span>
-              </div>
-              <span class="hero-meta" style="color:${fhColor};font-weight:600">5h: ${escapeHtml(aggregate.formattedFiveHourPool)}</span>
-            </div>
-            <div>
-              <div class="weekly-row">
-                <span class="weekly-label">Weekly pool</span>
-                <span class="weekly-val">${aggregate.weeklyAveragePercent}% · ${escapeHtml(aggregate.formattedWeeklyPool)}</span>
-              </div>
-              <div class="glass-bar-track">
-                <div class="glass-bar-fill" style="width:${Math.max(aggregate.weeklyAveragePercent, 4)}%;background:${wkColor}"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="aggregate-status-row">
-          <div class="aggregate-chips">${chipsHtml}</div>
-          <span class="aggregate-chevron">${isExpanded ? "▴" : "▾"}</span>
-        </div>
-      </button>
-      ${nestedChildrenHtml}
-    </div>
-  `;
-}
-
-function bindAggregateCardEvents() {
-  const toggleBtn = document.getElementById("aggregate-accounts-toggle");
-  if (toggleBtn) {
-    toggleBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      isAccountPoolExpanded = !isAccountPoolExpanded;
-      if (latestRenderState) {
-        renderWidget(
-          latestRenderState.quotaData,
-          latestRenderState.compact,
-          latestRenderState.hiddenGroupIds || [],
-          latestRenderState.enabledProviders || ["antigravity"],
-          latestRenderState.activeProviderFilter || "all"
-        );
-      }
-    });
-  }
-  bentoContainer.querySelectorAll("[data-pool-switch]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const targetId = btn.getAttribute("data-pool-switch");
-      if (targetId && window.antigravityWidget.switchAccount) {
-        window.antigravityWidget.switchAccount(targetId);
-      }
-    });
-  });
-}
-
-function renderDualWindowBentoCard(group, showProviderBadge = false) {
-  if (!group || !group.buckets || group.buckets.length === 0) return "";
-  const primary =
-    group.buckets.find((b) => (b.window || "").toLowerCase() === "5h") ||
-    group.buckets.find((b) => (b.window || "").toLowerCase() === "daily") ||
-    group.buckets[0];
-  const secondary =
-    group.buckets.find(
-      (b) => b.id !== primary.id && (b.window || "").toLowerCase() === "weekly"
-    ) || group.buckets.find((b) => b.id !== primary.id);
-
-  const primaryColor = semanticColor(primary.remainingFraction);
-  const primaryPrefix = shortWindowPrefix(primary);
-  const primaryMeta =
-    primary.remainingPercentage < 100
-      ? `${primaryPrefix ? `${primaryPrefix}: ` : ""}${primary.remainingPercentage}% · ${primary.resetDuration || "soon"}`
-      : `${primaryPrefix ? `${primaryPrefix}: ` : ""}100% left`;
-
-  const secondaryLabel = secondary?.windowLabel || "Weekly limit";
-
-  return `
-    <div class="bento-card bento-hero">
-      ${renderCircularGauge(primary.remainingFraction, 46, 4.5, true)}
-      <div class="hero-details">
-        <div class="hero-top-row">
-          <div class="hero-title-wrap">
-            ${renderProviderBadge(group.providerId, showProviderBadge)}
-            <span class="hero-title" title="${group.displayName}">${group.displayName}</span>
-          </div>
-          <span class="hero-meta" style="color:${primaryColor};font-weight:600">${primaryMeta}</span>
-        </div>
-        ${
-          secondary
-            ? `
-          <div>
-            <div class="weekly-row">
-              <span class="weekly-label">${secondaryLabel}</span>
-              <span class="weekly-val">${
-                secondary.remainingPercentage < 100
-                  ? `${secondary.remainingPercentage}% left · ${secondary.resetDuration || ""}`
-                  : "100% left"
-              }</span>
-            </div>
-            <div class="glass-bar-track">
-              <div class="glass-bar-fill" style="width:${Math.max(
-                secondary.remainingPercentage,
-                4
-              )}%;background:${semanticColor(secondary.remainingFraction)}"></div>
-            </div>
-          </div>
-        `
-            : ""
-        }
-      </div>
-    </div>
-  `;
-}
-
-function renderSingleWindowBentoCard(group, showProviderBadge = false) {
-  if (!group || !group.buckets || group.buckets.length === 0) return "";
-  const b = group.buckets[0];
-  const color = semanticColor(b.remainingFraction);
-  const winLabel = b.windowLabel || "Weekly limit";
-  const sub =
-    b.remainingPercentage < 100 && b.resetDuration
-      ? `${winLabel} · Resets in ${b.resetDuration}`
-      : `${winLabel} · Full`;
-
-  return `
-    <div class="bento-card bento-hero">
-      ${renderCircularGauge(b.remainingFraction, 42, 4.2, true)}
-      <div class="hero-details">
-        <div class="hero-top-row">
-          <div class="hero-title-wrap">
-            ${renderProviderBadge(group.providerId, showProviderBadge)}
-            <span class="hero-title" title="${group.displayName}">${group.displayName}</span>
-          </div>
-          <span class="tile-pct" style="color:${color}">${b.remainingPercentage}% left</span>
-        </div>
-        <div class="glass-bar-track">
-          <div class="glass-bar-fill" style="width:${Math.max(
-            b.remainingPercentage,
-            4
-          )}%;background:${color}"></div>
-        </div>
-        <div class="tile-sub" style="margin-top:2px">${sub}</div>
-      </div>
-    </div>
-  `;
-}
-
-function renderProviderStatusCard(statusObj) {
-  const accent = statusObj.accentColor || "#FAB838";
-  const isWarn = statusObj.status === "auth_required" || statusObj.status === "rate_limited";
-  const dotColor = isWarn ? "#FAB838" : "rgba(255,255,255,0.35)";
-  const configBtn =
-    statusObj.status === "auth_required"
-      ? `<button class="glass-pill-btn provider-config-btn" data-open-providers="1">Configure</button>`
-      : "";
-  return `
-    <div class="bento-card provider-status-card">
-      <div class="provider-status-left">
-        <span class="provider-dot" style="background:${dotColor}"></span>
-        <span class="provider-icon-badge" title="${statusObj.name}" style="color:${accent};border-color:${accent}44;background:${accent}1a">${renderProviderIconSvg(statusObj.id, 11)}</span>
-        <span class="provider-status-msg">${statusObj.message || `${statusObj.name} disconnected`}</span>
-      </div>
-      ${configBtn}
-    </div>
-  `;
-}
-
-function renderUpdateBanner(update) {
-  if (!updateBanner) return;
-  if (
-    !update ||
-    update.dismissed ||
-    (update.status !== "available" &&
-      update.status !== "downloading" &&
-      update.status !== "installing" &&
-      update.status !== "error")
-  ) {
-    updateBanner.classList.add("hidden");
-    updateBanner.innerHTML = "";
-    return;
-  }
-
-  updateBanner.classList.remove("hidden");
-
-  if (update.status === "available") {
-    updateBanner.innerHTML = `
-      <div class="update-info">
-        <span class="update-text">Update v${update.latestVersion} available</span>
-      </div>
-      <div class="update-actions">
-        <button id="banner-update-btn" class="update-action-btn">Update</button>
-        <button id="banner-dismiss-btn" class="update-dismiss-btn" title="Dismiss">✕</button>
-      </div>
-    `;
-    const btn = document.getElementById("banner-update-btn");
-    if (btn) {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.startUpdate();
-      });
-    }
-    const dismissBtn = document.getElementById("banner-dismiss-btn");
-    if (dismissBtn) {
-      dismissBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.dismissUpdate();
-      });
-    }
-  } else if (update.status === "downloading") {
-    const pct = Math.min(Math.max(update.progress || 0, 0), 100);
-    updateBanner.innerHTML = `
-      <div class="update-info">
-        <span class="update-text">Downloading v${update.latestVersion || ""}... ${pct}%</span>
-        <div class="update-progress-track">
-          <div class="update-progress-fill" style="width:${pct}%"></div>
-        </div>
-      </div>
-    `;
-  } else if (update.status === "installing") {
-    updateBanner.innerHTML = `
-      <div class="update-info">
-        <span class="update-text">Installing update & restarting...</span>
-        <div class="update-progress-track">
-          <div class="update-progress-fill" style="width:100%"></div>
-        </div>
-      </div>
-    `;
-  } else if (update.status === "error") {
-    updateBanner.innerHTML = `
-      <div class="update-info">
-        <span class="update-text">Update error — try again</span>
-      </div>
-      <div class="update-actions">
-        <button id="banner-retry-btn" class="update-action-btn">Retry</button>
-        <button id="banner-dismiss-btn" class="update-dismiss-btn" title="Dismiss">✕</button>
-      </div>
-    `;
-    const retryBtn = document.getElementById("banner-retry-btn");
-    if (retryBtn) {
-      retryBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.checkUpdate();
-      });
-    }
-    const dismissBtn = document.getElementById("banner-dismiss-btn");
-    if (dismissBtn) {
-      dismissBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.dismissUpdate();
-      });
-    }
-  }
-}
-
-function syncBentoHeightIfNeeded(isCompact) {
-  if (isCompact) return;
-  requestAnimationFrame(() => {
-    const rectHeight = Math.ceil(widgetCard.getBoundingClientRect().height);
-    if (rectHeight > 60 && window.antigravityWidget.syncHeight) {
-      window.antigravityWidget.syncHeight(rectHeight);
-    }
-  });
-}
-
-function bindCompactButtons() {
-  const pillUpdateBtn = document.getElementById("pill-update-btn");
-  if (pillUpdateBtn) {
-    pillUpdateBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      window.antigravityWidget.startUpdate();
-    });
-  }
-  const expandBtn = document.getElementById("expand-pill-btn");
-  if (expandBtn) {
-    expandBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      window.antigravityWidget.toggleCompact();
-    });
-  }
-  const pillMenuBtn = document.getElementById("pill-menu-btn");
-  if (pillMenuBtn) {
-    pillMenuBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      window.antigravityWidget.showMenu();
-    });
-  }
-  const showAllBtn = document.getElementById("show-all-btn");
-  if (showAllBtn) {
-    showAllBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      window.antigravityWidget.showAllGroups();
-    });
-  }
-}
-
-function renderWidget(
-  quotaData,
-  isCompact,
-  hiddenGroupIds = [],
-  enabledProviders = ["antigravity"],
-  activeProviderFilter = "all"
-) {
-  widgetCard.classList.toggle("compact-mode", Boolean(isCompact));
-
-  const providerStatuses = quotaData?.providerStatuses || {};
-  renderProviderTabs(enabledProviders, activeProviderFilter, providerStatuses, isCompact);
-
-  const multiProvider = Array.isArray(enabledProviders) && enabledProviders.length > 1;
-  const showProviderBadges = multiProvider && activeProviderFilter === "all";
-
-  const enabledSet = new Set(enabledProviders);
-  const allEnabledGroups = (quotaData?.groups || []).filter((g) =>
-    enabledSet.has(g.providerId || "antigravity")
-  );
-  const filteredByProviderGroups = allEnabledGroups.filter(
-    (g) => activeProviderFilter === "all" || (g.providerId || "antigravity") === activeProviderFilter
-  );
-
-  const hiddenSet = new Set(Array.isArray(hiddenGroupIds) ? hiddenGroupIds : []);
-  const visibleGroups = filteredByProviderGroups.filter((g) => !hiddenSet.has(g.id));
-
-  const ringItems = (quotaData?.ringItems || []).filter((item) => {
-    const pid = item.providerId || "antigravity";
-    if (!enabledSet.has(pid)) return false;
-    if (activeProviderFilter !== "all" && pid !== activeProviderFilter) return false;
-    return !item.groupId || !hiddenSet.has(item.groupId);
-  });
-
-  // Collect status cards for enabled providers that have no live cards shown
-  const statusCards = enabledProviders
-    .filter((pid) => activeProviderFilter === "all" || pid === activeProviderFilter)
-    .map((pid) => providerStatuses[pid])
-    .filter((st) => {
-      if (!st) return false;
-      if (st.status === "connected") return false;
-      const hasCards = visibleGroups.some((g) => (g.providerId || "antigravity") === st.id);
-      if (hasCards && st.status !== "rate_limited") return false;
-      return st.status === "auth_required" || st.status === "rate_limited" || activeProviderFilter === st.id;
-    });
-
-  const showAggregate =
-    !isCompact &&
-    Boolean(latestAccountSwitcher?.enabled) &&
-    Boolean(latestAccountSwitcher?.aggregateUsage) &&
-    enabledSet.has("antigravity") &&
-    (activeProviderFilter === "all" || activeProviderFilter === "antigravity");
-  const aggregateCardHtml = showAggregate
-    ? renderAggregateAccountsCard(
-        latestAccountSwitcher.aggregateUsage,
-        isAccountPoolExpanded,
-        Boolean(latestAccountSwitcher.isSwitching)
-      )
-    : "";
-
-  if (allEnabledGroups.length === 0 && statusCards.length === 0) {
-    if (isCompact) {
-      bentoContainer.innerHTML = `
-        <div class="pill-row">
-          <span class="empty-pill-text">Waiting for live quota...</span>
-          <div class="pill-actions">
-            <button id="expand-pill-btn" class="glass-icon-btn" title="Expand Bento View">⤢</button>
-            <button id="pill-menu-btn" class="glass-icon-btn" title="Settings & Controls">⚙</button>
-          </div>
-        </div>
-      `;
-      bindCompactButtons();
-      return;
-    }
-    bentoContainer.innerHTML = `
-      ${aggregateCardHtml}
-      <div class="bento-card empty-card">
-        <span>Waiting for live quota...</span>
-      </div>
-    `;
-    bindAggregateCardEvents();
-    syncBentoHeightIfNeeded(isCompact);
-    return;
-  }
-
-  if (filteredByProviderGroups.length > 0 && visibleGroups.length === 0) {
-    if (isCompact) {
-      bentoContainer.innerHTML = `
-        <div class="pill-row">
-          <span class="empty-pill-text">All models hidden</span>
-          <div class="pill-actions">
-            <button id="show-all-btn" class="glass-pill-btn">Show All</button>
-            <button id="expand-pill-btn" class="glass-icon-btn" title="Expand Bento View">⤢</button>
-            <button id="pill-menu-btn" class="glass-icon-btn" title="Settings & Controls">⚙</button>
-          </div>
-        </div>
-      `;
-      bindCompactButtons();
-      return;
-    }
-    bentoContainer.innerHTML = `
-      ${aggregateCardHtml}
-      <div class="bento-card empty-card">
-        <span>All models are hidden</span>
-        <button id="show-all-btn" class="glass-pill-btn">Show All</button>
-      </div>
-    `;
-    bindAggregateCardEvents();
-    const showAllBtn = document.getElementById("show-all-btn");
-    if (showAllBtn) {
-      showAllBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.showAllGroups();
-      });
-    }
-    syncBentoHeightIfNeeded(isCompact);
-    return;
-  }
-
-  if (isCompact) {
-    if (ringItems.length === 0 && statusCards.length > 0) {
-      bentoContainer.innerHTML = `
-        <div class="pill-row">
-          <span class="empty-pill-text">${statusCards[0].shortName}: ${statusCards[0].message || "Login needed"}</span>
-          <div class="pill-actions">
-            <button id="expand-pill-btn" class="glass-icon-btn" title="Expand Bento View">⤢</button>
-            <button id="pill-menu-btn" class="glass-icon-btn" title="Settings & Controls">⚙</button>
-          </div>
-        </div>
-      `;
-      bindCompactButtons();
-      return;
-    }
-
-    bentoContainer.innerHTML = `
-      <div class="pill-row">
-        ${ringItems
-          .slice(0, 6)
-          .map((item) => {
-            const shortName = formatShortPillName(item.title);
-            const pid = item.providerId || "antigravity";
-            const accent = latestProviderMeta[pid]?.accentColor || "#3DDB94";
-            return `
-              <div class="pill-item" title="${item.title}: ${item.remainingPercentage}% (${item.subtitle || ""})">
-                ${renderCircularGauge(item.remainingFraction, 24, 2.8, false)}
-                <div class="pill-text">
-                  <div class="pill-pct">${item.remainingPercentage}%</div>
-                  <div class="pill-name">${
-                    multiProvider
-                      ? `<span class="pill-provider-dot" style="background:${accent}"></span>`
-                      : ""
-                  }${shortName}</div>
-                </div>
-              </div>
-            `;
-          })
-          .join("")}
-        <div class="pill-actions">
-          ${
-            latestUpdateState &&
-            latestUpdateState.status === "available" &&
-            !latestUpdateState.dismissed
-              ? `<button id="pill-update-btn" class="glass-icon-btn update-pill-btn" title="Install Update v${latestUpdateState.latestVersion}">↑</button>`
-              : ""
-          }
-          <button id="expand-pill-btn" class="glass-icon-btn" title="Expand Bento View">⤢</button>
-          <button id="pill-menu-btn" class="glass-icon-btn" title="Settings & Controls">⚙</button>
-        </div>
-      </div>
-    `;
-    bindCompactButtons();
-    return;
-  }
-
-  const groupCardsHtml = visibleGroups
-    .map((group) =>
-      Array.isArray(group.buckets) && group.buckets.length >= 2
-        ? renderDualWindowBentoCard(group, showProviderBadges)
-        : renderSingleWindowBentoCard(group, showProviderBadges)
-    )
-    .join("");
-  const statusCardsHtml = statusCards.map(renderProviderStatusCard).join("");
-
-  bentoContainer.innerHTML = `${aggregateCardHtml}${groupCardsHtml}${statusCardsHtml}`;
-  bindAggregateCardEvents();
-  bentoContainer.querySelectorAll("[data-open-providers]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (window.antigravityWidget.openSettings) {
-        window.antigravityWidget.openSettings("providers");
-      }
-    });
-  });
-  syncBentoHeightIfNeeded(isCompact);
 }
 
 function formatTokensShort(count) {
@@ -996,10 +443,10 @@ function renderAnalyticsDrawer(analytics, isOpen, isCompact, visibleGroupIds) {
       : "";
 
   analyticsDrawerEl.innerHTML = `
-    <div class="bento-card analytics-card">
+    <div class="surface analytics-card">
       <div class="analytics-section">
         <div class="analytics-head">
-          <span>🔥 Burn Rate &amp; Runway</span>
+          <span>Burn Rate &amp; Runway</span>
           <span class="analytics-meta">Live</span>
         </div>
         ${burnHtml}
@@ -1007,7 +454,7 @@ function renderAnalyticsDrawer(analytics, isOpen, isCompact, visibleGroupIds) {
       <div class="analytics-divider"></div>
       <div class="analytics-section">
         <div class="analytics-head">
-          <span>📊 7-Day Tokens</span>
+          <span>7-Day Tokens</span>
           <span class="analytics-meta">Today ${formatTokensShort(tokenUsage.todayTotalTokens)} · 7d ${formatTokensShort(tokenUsage.sevenDayTotalTokens)}</span>
         </div>
         ${barsHtml}
@@ -1022,94 +469,6 @@ function renderAnalyticsDrawer(analytics, isOpen, isCompact, visibleGroupIds) {
   `;
 }
 
-window.antigravityWidget.onStateUpdate((state) => {
-  latestRenderState = state;
-  latestAccountSwitcher = state.accountSwitcher || null;
-  currentResolvedTheme = state.resolvedTheme || "obsidian";
-  widgetCard.setAttribute("data-theme", currentResolvedTheme);
-  const isFloating = state.mode === "floating";
-  modeBadge.textContent = isFloating ? "Float" : "Desktop";
-  modeBtnText.textContent = isFloating ? "Pin Desktop" : "Float Top";
-  widgetCard.classList.toggle("locked", Boolean(state.locked));
-  latestUpdateState = state.update || null;
-  if (state.providerMeta) {
-    latestProviderMeta = state.providerMeta;
-  }
-  renderAccountHeaderAndBanner(latestAccountSwitcher, Boolean(state.compact));
-  renderUpdateBanner(latestUpdateState);
-  renderWidget(
-    state.quotaData,
-    state.compact,
-    state.hiddenGroupIds || [],
-    state.enabledProviders || ["antigravity"],
-    state.activeProviderFilter || "all"
-  );
-  const hiddenSet = new Set(state.hiddenGroupIds || []);
-  const enabledSet = new Set(state.enabledProviders || ["antigravity"]);
-  const filter = state.activeProviderFilter || "all";
-  const visibleGroupIds = new Set(
-    (state.quotaData?.groups || [])
-      .filter((g) => {
-        const pid = g.providerId || "antigravity";
-        return enabledSet.has(pid) && !hiddenSet.has(g.id) && (filter === "all" || pid === filter);
-      })
-      .map((g) => g.id)
-  );
-  renderAnalyticsDrawer(
-    state.analytics || null,
-    Boolean(state.analyticsDrawerOpen),
-    Boolean(state.compact),
-    visibleGroupIds
-  );
-  syncBentoHeightIfNeeded(Boolean(state.compact));
-});
-
-modeBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  window.antigravityWidget.toggleMode();
-});
-
-if (analyticsBtn) {
-  analyticsBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    window.antigravityWidget.toggleAnalytics();
-  });
-}
-
-layoutBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  window.antigravityWidget.toggleCompact();
-});
-
-refreshBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  window.antigravityWidget.refresh();
-});
-
-if (menuBtn) {
-  menuBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (window.antigravityWidget.openSettings) {
-      window.antigravityWidget.openSettings("general");
-    } else {
-      window.antigravityWidget.showMenu();
-    }
-  });
-}
-
-if (quitBtn) {
-  quitBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    window.antigravityWidget.quit();
-  });
-}
-
-// Right-click anywhere on the widget opens the full OrbitHUD control menu (Windows / Linux / macOS)
-window.addEventListener("contextmenu", (e) => {
-  e.preventDefault();
-  window.antigravityWidget.showMenu();
-});
-
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -1119,89 +478,735 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-function renderAccountHeaderAndBanner(acctState, isCompact) {
-  if (accountBadgeBtn) {
-    if (
-      !isCompact &&
-      acctState &&
-      acctState.enabled &&
-      acctState.accountCount > 1 &&
-      acctState.activeAccount
-    ) {
-      const act = acctState.activeAccount;
-      const accent = resolveAccountAccentHex(act.iconColor, act.status, true);
-      const miniIcon = act.iconName
-        ? renderAccountPresetIconSvg(act.iconName, 10)
-        : `<span class="account-badge-dot" style="background:${accent}"></span>`;
-      accountBadgeBtn.innerHTML = `<span class="account-badge-icon" style="color:${accent}">${miniIcon}</span><span class="account-badge-text">${escapeHtml(act.label || act.email)}</span>`;
-      accountBadgeBtn.title = `Active Antigravity account: ${act.email} · Click to manage`;
-      accountBadgeBtn.classList.remove("hidden");
-    } else {
-      accountBadgeBtn.classList.add("hidden");
-    }
+// ---------- Hero: closest to running out ----------
+
+function renderHero(groups, canFilter) {
+  if (groups.length === 0) return "";
+  const winner = lowestUsable(groups);
+  if (!winner) return "";
+  const exhausted = exhaustedBuckets(groups);
+  const allFull = groups.every((g) => (g.buckets || []).every((b) => bucketPercent(b) >= 100));
+
+  let ring;
+  let overline;
+  let title;
+  let sub;
+  if (winner.isExhausted) {
+    ring = ringSvg(0, 64, 6, `<span style="color:var(--critical)">${ICONS.hourglass}</span>`);
+    overline = "All limits used up";
+    title = `<span>Back in ${escapeHtml(winner.bucket.resetDuration || "—")}</span>`;
+    sub = `${escapeHtml(winner.group.displayName)} · ${windowShort(winner.bucket)} is the first to refill`;
+  } else if (allFull) {
+    ring = ringSvg(1, 64, 6, `100<small>%</small>`);
+    overline = "All quotas full";
+    title = `<span>Everything at 100%</span>`;
+    sub = "Nothing used in the current windows";
+  } else {
+    const p = bucketPercent(winner.bucket);
+    ring = ringSvg(winner.f, 64, 6, `${p}<small>%</small>`);
+    overline = "Closest to running out";
+    title = `${glyph(winner.group.providerId || "antigravity", 14)}<span>${escapeHtml(winner.group.displayName)} · ${windowShort(winner.bucket)}</span>`;
+    sub =
+      p < 100 && winner.bucket.resetDuration
+        ? `${ICONS.reset} Resets in ${escapeHtml(winner.bucket.resetDuration)}`
+        : "Full";
   }
 
-  if (smartSwitchBanner) {
-    if (!isCompact && acctState && acctState.enabled && acctState.pendingRestartAction) {
-      const pending = acctState.pendingRestartAction;
-      const isRestarting = Boolean(acctState.isRestarting);
-      const title =
-        pending.type === "switch"
-          ? `Restart to activate ${pending.label}`
-          : "Restart for new Google sign-in";
-      const sub =
-        pending.type === "switch"
-          ? "Antigravity cached the previous session in memory"
-          : "Local session cleared safely (saved tokens preserved)";
-
-      smartSwitchBanner.classList.remove("hidden");
-      smartSwitchBanner.classList.add("restart-mode");
-      smartSwitchBanner.innerHTML = `
-        <div class="smart-switch-info">
-          <span class="smart-switch-title">${escapeHtml(title)}</span>
-          <span class="smart-switch-sub">${escapeHtml(sub)}</span>
-        </div>
-        <div class="smart-switch-actions">
-          <button id="btn-restart-agy-go" class="smart-switch-btn restart-btn" ${isRestarting ? "disabled" : ""}>${isRestarting ? "Restarting..." : "↻ Restart"}</button>
-        </div>
-      `;
-      document.getElementById("btn-restart-agy-go")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.restartAntigravity?.();
-      });
-    } else if (!isCompact && acctState && acctState.enabled && acctState.suggestedTarget) {
-      const t = acctState.suggestedTarget;
-      const pct = t.effectiveFiveHourPercent ?? 100;
-      smartSwitchBanner.classList.remove("hidden", "restart-mode");
-      smartSwitchBanner.innerHTML = `
-        <div class="smart-switch-info">
-          <span class="smart-switch-title">5h quota low</span>
-          <span class="smart-switch-sub">Switch to ${escapeHtml(t.label)} (${pct}% 5h)</span>
-        </div>
-        <div class="smart-switch-actions">
-          <button id="btn-smart-switch-go" class="smart-switch-btn" ${acctState.isSwitching ? "disabled" : ""}>${acctState.isSwitching ? "Switching..." : "Switch"}</button>
-          <button id="btn-smart-switch-dismiss" class="smart-switch-dismiss" title="Dismiss">✕</button>
-        </div>
-      `;
-      document.getElementById("btn-smart-switch-go")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.switchAccount(t.id);
-      });
-      document.getElementById("btn-smart-switch-dismiss")?.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.antigravityWidget.dismissSwitchSuggestion();
-      });
-    } else {
-      smartSwitchBanner.classList.add("hidden");
-      smartSwitchBanner.classList.remove("restart-mode");
-      smartSwitchBanner.innerHTML = "";
-    }
+  let foot = "";
+  if (!winner.isExhausted && exhausted.length > 0) {
+    const first = exhausted[0];
+    const text =
+      exhausted.length === 1
+        ? `${escapeHtml(first.group.displayName)} · ${windowShort(first.bucket)} used up${
+            first.bucket.resetDuration ? ` · back in ${escapeHtml(first.bucket.resetDuration)}` : ""
+          }`
+        : `${exhausted.length} limits used up${
+            first.bucket.resetDuration ? ` · next back in ${escapeHtml(first.bucket.resetDuration)}` : ""
+          }`;
+    foot = `<button class="hero-foot" id="hero-foot-btn" data-provider="${escapeHtml(
+      first.group.providerId || "antigravity"
+    )}" ${canFilter ? "" : "disabled"}><span class="hourglass">${ICONS.hourglass}</span><span>${text}</span></button>`;
   }
+
+  return `
+    <div class="surface hero">
+      <div class="hero-main">
+        ${ring}
+        <div class="hero-text">
+          <span class="overline">${overline}</span>
+          <span class="hero-title">${title}</span>
+          <span class="hero-sub">${sub}</span>
+        </div>
+      </div>
+      ${foot}
+    </div>`;
 }
 
-if (accountBadgeBtn) {
-  accountBadgeBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    window.antigravityWidget.openSettings?.("accounts");
+// ---------- Rows ----------
+
+function sortedBuckets(group) {
+  return [...(group.buckets || [])].sort((a, b) => windowRank(a.window) - windowRank(b.window));
+}
+
+function renderQuotaRow(group, showGlyph) {
+  const lines = sortedBuckets(group)
+    .map((b) => {
+      const p = bucketPercent(b);
+      const f = bucketFraction(b);
+      const pctColor = f <= 0.15 ? "var(--critical)" : "var(--text-primary)";
+      return `
+        <div class="line" title="${escapeHtml(`${group.displayName} · ${b.windowLabel || windowShort(b)}: ${p}%${
+          p < 100 && b.resetDuration ? ` · resets in ${b.resetDuration}` : ""
+        }`)}">
+          <span class="line-label">${escapeHtml(windowShort(b))}</span>
+          <div class="meter"><div class="meter-fill" style="width:${f > EXHAUSTED_THRESHOLD ? Math.max(p, 2) : 0}%;background:${semanticColor(f)}"></div></div>
+          <span class="line-pct" style="color:${pctColor}">${p}%</span>
+          <span class="line-reset">${escapeHtml(resetLabel(b))}</span>
+        </div>`;
+    })
+    .join("");
+  return `
+    <div class="surface hoverable quota-row" data-group-id="${escapeHtml(group.id)}">
+      <div class="row-head">
+        ${showGlyph ? glyph(group.providerId || "antigravity", 12) : ""}
+        <span class="row-title" title="${escapeHtml(group.description || group.displayName)}">${escapeHtml(group.displayName)}</span>
+      </div>
+      ${lines}
+    </div>`;
+}
+
+function renderStatusRow(st) {
+  const warn = st.status === "auth_required" || st.status === "rate_limited";
+  return `
+    <div class="surface status-row">
+      <span class="dot" style="background:${warn ? "var(--warning)" : "var(--text-muted)"}"></span>
+      ${glyph(st.id, 12)}
+      <span class="status-row-text" title="${escapeHtml(st.message || "")}">${escapeHtml(
+        st.message || `${st.name} disconnected`
+      )}</span>
+      ${st.status === "auth_required" ? `<button class="btn" data-open-providers="1">Configure</button>` : ""}
+    </div>`;
+}
+
+function providerStatusesToShow(pid, statuses, hasRows, filter) {
+  const st = statuses[pid];
+  if (!st || st.status === "connected") return null;
+  if (hasRows && st.status !== "rate_limited") return null;
+  if (st.status === "auth_required" || st.status === "rate_limited" || filter === pid) return st;
+  return null;
+}
+
+// ---------- Accounts section ----------
+
+function accountSwitchable(item) {
+  return !item.isActive && item.status !== "needs_relogin" && item.fiveHourPercent > 0 && item.weeklyPercent > 0;
+}
+
+function renderAccountsSection(aggregate, isSwitching) {
+  if (!aggregate) return "";
+  const relogin = aggregate.needsReloginCount || 0;
+  const chips = [
+    `<span class="chip"><span class="dot" style="background:${
+      aggregate.usableAccountsCount > 0 ? "var(--healthy)" : "var(--text-muted)"
+    }"></span>${aggregate.usableAccountsCount}/${aggregate.totalAccounts} usable</span>`,
+    relogin > 0 ? `<span class="chip"><span class="dot" style="background:var(--critical)"></span>${relogin} sign-in</span>` : "",
+  ].join("");
+
+  const header = `
+    <div class="section-header">
+      <span class="section-title">Accounts · ${aggregate.totalAccounts}</span>
+      <span class="section-trailing">
+        ${chips}
+        <button id="aggregate-accounts-toggle" class="chevron-btn ${isAccountPoolExpanded ? "" : "collapsed"}" title="${
+          isAccountPoolExpanded ? "Collapse" : "Expand"
+        }" aria-expanded="${isAccountPoolExpanded}">${ICONS.chevron}</button>
+      </span>
+    </div>`;
+  if (!isAccountPoolExpanded) return `<div class="section" data-section-id="${ACCOUNTS_SECTION_ID}">${header}</div>`;
+
+  const poolLine = (label, fraction, percent) => `
+    <div class="line">
+      <span class="line-label">${label}</span>
+      <div class="meter"><div class="meter-fill" style="width:${Math.max(percent, 2)}%;background:${semanticColor(fraction)}"></div></div>
+      <span class="line-pct" style="color:${semanticColor(fraction)}">${percent}%</span>
+      <span class="line-reset">avg</span>
+    </div>`;
+
+  const rows = (aggregate.accounts || [])
+    .map((item) => {
+      const isRelogin = item.status === "needs_relogin";
+      const tags = [
+        item.isRecommended && !item.isActive ? `<span class="pill-tag best">Best</span>` : "",
+        item.isActive ? `<span class="pill-tag active">Active</span>` : "",
+      ].join("");
+      let sub;
+      if (isRelogin) sub = `<span class="acct-sub critical">Session expired — sign in again</span>`;
+      else if (item.isActive && item.fiveHourShortReset && item.fiveHourPercent < 100)
+        sub = `<span class="acct-sub">Week ${item.weeklyPercent}% · 5h resets ${escapeHtml(item.fiveHourShortReset)}</span>`;
+      else sub = `<span class="acct-sub">Week ${item.weeklyPercent}%</span>`;
+      const right = isRelogin
+        ? ""
+        : `
+          <div class="acct-pct" title="5h limit">
+            <span class="acct-pct-val" style="color:${item.fiveHourPercent <= 15 ? "var(--critical)" : "var(--text-primary)"}">${item.fiveHourPercent}%</span>
+            <div class="acct-mini-meter"><div style="width:${Math.max(item.fiveHourPercent, 2)}%;background:${semanticColor(
+              item.fiveHourFraction
+            )}"></div></div>
+          </div>
+          ${
+            accountSwitchable(item)
+              ? `<button class="btn" data-pool-switch="${escapeHtml(item.id)}" ${isSwitching ? "disabled" : ""}>Switch</button>`
+              : ""
+          }`;
+      return `
+        <div class="acct-row" title="${escapeHtml(item.email || "")}">
+          ${renderAccountAvatarBadge(item, 26)}
+          <div class="acct-text">
+            <div class="acct-name-line"><span class="acct-name">${escapeHtml(item.label)}</span>${tags}</div>
+            ${sub}
+          </div>
+          <div class="acct-right">${right}</div>
+        </div>`;
+    })
+    .join("");
+
+  return `
+    <div class="section" data-section-id="${ACCOUNTS_SECTION_ID}">
+      ${header}
+      <div class="surface pool">
+        <div class="pool-head">
+          <span class="pool-title"><span style="color:var(--healthy);display:inline-flex">${ICONS.people}</span>Pooled capacity</span>
+          ${
+            aggregate.fiveHourAveragePercent < 100 && aggregate.formattedNextFiveHourReset
+              ? `<span class="pool-meta">next reset ${escapeHtml(aggregate.formattedNextFiveHourReset)}</span>`
+              : ""
+          }
+        </div>
+        ${poolLine("5h", aggregate.fiveHourAverageFraction, aggregate.fiveHourAveragePercent)}
+        ${poolLine("Week", aggregate.weeklyAverageFraction, aggregate.weeklyAveragePercent)}
+        <div class="pool-divider"></div>
+        ${rows}
+      </div>
+    </div>`;
+}
+
+// ---------- Header pieces ----------
+
+function renderProviderTabs(enabledProviders, activeFilter, statuses, hide) {
+  if (hide || enabledProviders.length <= 1) {
+    providerTabsEl.classList.add("hidden");
+    providerTabsEl.innerHTML = "";
+    return;
+  }
+  providerTabsEl.classList.remove("hidden");
+  // Icon-only inactive tabs once there is no room for every label.
+  const width = widgetCard.getBoundingClientRect().width || 360;
+  const maxInline = width < 340 ? 3 : 4;
+  const collapse = enabledProviders.length + 1 > maxInline;
+  const shortLabel = (id) =>
+    id === "claude-code" ? "Claude" : id === "codex" ? "Codex" : id === "github-copilot" ? "Copilot" : providerName(id);
+  const tabs = [
+    `<button class="segment ${activeFilter === "all" ? "active" : ""}" data-provider-filter="all"><span class="segment-label">All</span></button>`,
+    ...enabledProviders.map((id) => {
+      const st = statuses?.[id]?.status;
+      const color = st === "auth_required" || st === "rate_limited" ? "var(--warning)" : providerAccent(id);
+      const isActive = activeFilter === id;
+      const iconOnly = collapse && !isActive;
+      return `<button class="segment ${isActive ? "active" : ""} ${iconOnly ? "icon-only" : ""}" data-provider-filter="${id}" title="${escapeHtml(
+        providerName(id)
+      )}"><span class="segment-icon" style="color:${color}">${renderProviderIconSvg(id, 12)}</span>${
+        iconOnly ? "" : `<span class="segment-label">${escapeHtml(shortLabel(id))}</span>`
+      }</button>`;
+    }),
+  ];
+  providerTabsEl.innerHTML = tabs.join("");
+  providerTabsEl.querySelectorAll("[data-provider-filter]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.antigravityWidget.setProviderFilter(btn.getAttribute("data-provider-filter"));
+    });
   });
 }
+
+function renderUpdateBanner(update, hide) {
+  const visible =
+    !hide &&
+    update &&
+    !update.dismissed &&
+    ["available", "downloading", "installing", "error"].includes(update.status);
+  if (!visible) {
+    updateBanner.classList.add("hidden");
+    updateBanner.innerHTML = "";
+    return;
+  }
+  updateBanner.classList.remove("hidden");
+  const dismiss = `<button id="banner-dismiss-btn" class="icon-btn" title="Dismiss">✕</button>`;
+  if (update.status === "available") {
+    updateBanner.innerHTML = bannerHtml({
+      tone: "info",
+      icon: ICONS.download,
+      title: `Update v${update.latestVersion} available`,
+      message: "Installs and restarts OrbitHUD",
+      actions: `<button id="banner-update-btn" class="btn btn-primary">Update</button>${dismiss}`,
+    });
+  } else if (update.status === "downloading") {
+    const pct = Math.min(Math.max(update.progress || 0, 0), 100);
+    updateBanner.innerHTML = bannerHtml({
+      tone: "info",
+      icon: ICONS.download,
+      title: `Downloading v${update.latestVersion || ""} · ${pct}%`,
+      progress: pct,
+    });
+  } else if (update.status === "installing") {
+    updateBanner.innerHTML = bannerHtml({ tone: "info", icon: ICONS.download, title: "Installing update & restarting…", progress: 100 });
+  } else {
+    updateBanner.innerHTML = bannerHtml({
+      tone: "critical",
+      icon: ICONS.warning,
+      title: "Update failed",
+      message: update.error || "Try again",
+      actions: `<button id="banner-retry-btn" class="btn">Retry</button>${dismiss}`,
+    });
+  }
+  on("banner-update-btn", () => window.antigravityWidget.startUpdate());
+  on("banner-retry-btn", () => window.antigravityWidget.checkUpdate());
+  on("banner-dismiss-btn", () => window.antigravityWidget.dismissUpdate());
+}
+
+function renderAccountHeaderAndBanner(acct, hideBanners) {
+  if (acct && acct.enabled && acct.accountCount > 1 && acct.activeAccount) {
+    const act = acct.activeAccount;
+    accountBadgeBtn.innerHTML = `${renderAccountAvatarBadge({ ...act, isActive: true }, 18)}<span class="account-chip-text">${escapeHtml(
+      act.label || act.email
+    )}</span>`;
+    accountBadgeBtn.title = `Active Antigravity account: ${act.email} · Click to manage`;
+    accountBadgeBtn.classList.remove("hidden");
+  } else {
+    accountBadgeBtn.classList.add("hidden");
+  }
+
+  if (!hideBanners && acct && acct.enabled && acct.pendingRestartAction) {
+    const pending = acct.pendingRestartAction;
+    const busy = Boolean(acct.isRestarting);
+    smartSwitchBanner.classList.remove("hidden");
+    smartSwitchBanner.innerHTML = bannerHtml({
+      tone: "info",
+      icon: ICONS.swap,
+      title: pending.type === "switch" ? `Restart to activate ${pending.label}` : "Restart for the new Google sign-in",
+      message:
+        pending.type === "switch"
+          ? "Antigravity still holds the previous session"
+          : "Local session cleared safely (saved tokens kept)",
+      actions: `<button id="btn-restart-agy-go" class="btn btn-primary" ${busy ? "disabled" : ""}>${busy ? "Restarting…" : "Restart"}</button>`,
+    });
+    on("btn-restart-agy-go", () => window.antigravityWidget.restartAntigravity?.());
+  } else if (!hideBanners && acct && acct.enabled && acct.suggestedTarget) {
+    const t = acct.suggestedTarget;
+    smartSwitchBanner.classList.remove("hidden");
+    smartSwitchBanner.innerHTML = bannerHtml({
+      tone: "warning",
+      icon: renderAccountAvatarBadge(t, 26),
+      title: "5h quota running low",
+      message: `Switch to ${t.label} · ${t.effectiveFiveHourPercent ?? 100}% left`,
+      actions: `<button id="btn-smart-switch-go" class="btn btn-primary" ${acct.isSwitching ? "disabled" : ""}>${
+        acct.isSwitching ? "Switching…" : "Switch"
+      }</button><button id="btn-smart-switch-dismiss" class="icon-btn" title="Dismiss">✕</button>`,
+    });
+    on("btn-smart-switch-go", () => window.antigravityWidget.switchAccount(t.id));
+    on("btn-smart-switch-dismiss", () => window.antigravityWidget.dismissSwitchSuggestion());
+  } else {
+    smartSwitchBanner.classList.add("hidden");
+    smartSwitchBanner.innerHTML = "";
+  }
+}
+
+// ---------- Compact pill ----------
+
+function renderPill(ringItems, statusCards, multiProvider, update) {
+  const actions = `
+    <div class="pill-actions">
+      ${
+        update && update.status === "available" && !update.dismissed
+          ? `<button id="pill-update-btn" class="icon-btn" title="Install update v${update.latestVersion}" style="color:var(--accent)">${ICONS.up}</button>`
+          : ""
+      }
+      <button id="expand-pill-btn" class="icon-btn" title="Expand">${ICONS.expand}</button>
+      <button id="pill-menu-btn" class="icon-btn" title="More">${ICONS.dots}</button>
+    </div>`;
+  let body;
+  if (ringItems.length === 0) {
+    const msg = statusCards.length > 0 ? `${statusCards[0].shortName}: ${statusCards[0].message || "Login needed"}` : "Waiting for live quota…";
+    body = `<span class="pill-empty">${escapeHtml(msg)}</span>`;
+  } else {
+    body = ringItems
+      .slice(0, 6)
+      .map((item) => {
+        const pid = item.providerId || "antigravity";
+        return `
+          <div class="pill-item" title="${escapeHtml(`${item.title}: ${item.remainingPercentage}% (${item.subtitle || ""})`)}">
+            ${ringSvg(item.remainingFraction, 24, 3)}
+            <div class="pill-text">
+              <span class="pill-pct">${item.remainingPercentage}%</span>
+              <span class="pill-name">${multiProvider ? `<span class="dot" style="background:${providerAccent(pid)}"></span>` : ""}${escapeHtml(
+                formatShortPillName(item.title)
+              )}</span>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+  bentoContainer.innerHTML = `<div class="pill-row">${body}${actions}</div>`;
+  on("pill-update-btn", () => window.antigravityWidget.startUpdate());
+  on("expand-pill-btn", () => window.antigravityWidget.toggleCompact());
+  on("pill-menu-btn", () => window.antigravityWidget.showMenu());
+}
+
+// ---------- Arrange mode ----------
+
+function renderArrange(s, groupsByProvider, aggregate) {
+  const statuses = s.quotaData?.providerStatuses || {};
+  const sectionIds = (s.sectionOrder || []).filter(
+    (id) => (id === ACCOUNTS_SECTION_ID && aggregate) || s.enabledProviders.includes(id)
+  );
+  const sections = sectionIds
+    .map((id) => {
+      if (id === ACCOUNTS_SECTION_ID) {
+        return `
+          <div class="arrange-section reorder-item" data-reorder-id="${id}" tabindex="0">
+            <div class="arrange-head reorder-grip"><span class="drag-handle">${ICONS.grip}</span><span class="row-glyph" style="color:var(--healthy)">${ICONS.people}</span>Accounts<span class="arrange-meta">${aggregate.totalAccounts} · sorted by value</span></div>
+          </div>`;
+      }
+      const groups = groupsByProvider.get(id) || [];
+      const rows =
+        groups.length > 0
+          ? `<div class="arrange-list" data-list="groups">${groups
+              .map((g) => {
+                // Arrange rows show the group's lowest limit, used-up ones included.
+                const pcts = (g.buckets || []).map(bucketPercent);
+                const pct = pcts.length > 0 ? Math.min(...pcts) : null;
+                return `<div class="arrange-row reorder-item" data-reorder-id="${escapeHtml(g.id)}" tabindex="0"><span class="drag-handle">${ICONS.grip}</span><span class="row-title">${escapeHtml(
+                  g.displayName
+                )}</span>${pct !== null ? `<span class="arrange-meta">${pct}%</span>` : ""}</div>`;
+              })
+              .join("")}</div>`
+          : `<div class="arrange-note">${escapeHtml(statuses[id]?.message || "No data yet")}</div>`;
+      return `
+        <div class="arrange-section reorder-item" data-reorder-id="${escapeHtml(id)}" tabindex="0">
+          <div class="arrange-head reorder-grip"><span class="drag-handle">${ICONS.grip}</span>${glyph(id, 13)}${escapeHtml(providerName(id))}</div>
+          ${rows}
+        </div>`;
+    })
+    .join("");
+  bentoContainer.innerHTML = `<div class="arrange-list" data-list="sections" style="display:flex;flex-direction:column;gap:8px">${sections}</div>`;
+
+  const sectionList = bentoContainer.querySelector('[data-list="sections"]');
+  enableReorder(sectionList, (ids) => window.antigravityWidget.applySectionOrder(ids));
+  bentoContainer.querySelectorAll('[data-list="groups"]').forEach((list) => {
+    list.style.display = "flex";
+    list.style.flexDirection = "column";
+    list.style.gap = "6px";
+    enableReorder(list, (ids) => window.antigravityWidget.applyGroupOrder(ids));
+  });
+}
+
+/**
+ * Pointer-based reordering for the direct `.reorder-item` children of `list`.
+ * The dragged item follows the pointer; siblings slide out of the way; on release
+ * the new id order is committed. Alt+↑/↓ moves the focused item from the keyboard.
+ */
+function enableReorder(list, onCommit) {
+  const itemsOf = () => [...list.children].filter((n) => n.classList.contains("reorder-item"));
+  const commit = (ordered) => onCommit(ordered.map((n) => n.getAttribute("data-reorder-id")));
+
+  itemsOf().forEach((el) => {
+    const grip = el.querySelector(":scope > .reorder-grip") || el;
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const all = itemsOf();
+      const from = all.indexOf(el);
+      const rects = all.map((n) => n.getBoundingClientRect());
+      const gap = all.length > 1 ? Math.max(0, rects[1].top - rects[0].bottom) : 0;
+      const shift = rects[from].height + gap;
+      const startY = e.clientY;
+      let to = from;
+      grip.setPointerCapture(e.pointerId);
+      el.classList.add("dragging");
+
+      const move = (ev) => {
+        const minDy = rects[0].top - rects[from].top;
+        const maxDy = rects[rects.length - 1].bottom - rects[from].bottom;
+        const dy = Math.max(minDy, Math.min(maxDy, ev.clientY - startY));
+        el.style.transform = `translateY(${dy}px)`;
+        const center = rects[from].top + rects[from].height / 2 + dy;
+        to = rects.filter((r, i) => i !== from && r.top + r.height / 2 < center).length;
+        all.forEach((n, i) => {
+          if (i === from) return;
+          let offset = 0;
+          if (i < from && i >= to) offset = shift;
+          if (i > from && i <= to) offset = -shift;
+          n.style.transform = offset ? `translateY(${offset}px)` : "";
+        });
+      };
+      const up = () => {
+        grip.removeEventListener("pointermove", move);
+        grip.removeEventListener("pointerup", up);
+        grip.removeEventListener("pointercancel", up);
+        el.classList.remove("dragging");
+        all.forEach((n) => (n.style.transform = ""));
+        if (to !== from) {
+          const ordered = all.filter((n) => n !== el);
+          ordered.splice(to, 0, el);
+          ordered.forEach((n) => list.appendChild(n)); // optimistic, the next state confirms it
+          commit(ordered);
+        }
+      };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", up);
+      grip.addEventListener("pointercancel", up);
+    });
+
+    el.addEventListener("keydown", (e) => {
+      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const all = itemsOf();
+      const i = all.indexOf(el);
+      const j = e.key === "ArrowUp" ? i - 1 : i + 1;
+      if (j < 0 || j >= all.length) return;
+      [all[i], all[j]] = [all[j], all[i]];
+      all.forEach((n) => list.appendChild(n));
+      el.focus();
+      commit(all);
+    });
+  });
+}
+
+// ---------- Main render ----------
+
+function renderWidget(s) {
+  const isCompact = Boolean(s.compact) && !s.isArranging;
+  const isArranging = Boolean(s.isArranging);
+  widgetCard.classList.toggle("compact-mode", isCompact);
+  widgetCard.classList.toggle("arranging", isArranging);
+  hudHeader.classList.toggle("hidden", isArranging);
+  arrangeBar.classList.toggle("hidden", !isArranging);
+
+  const enabledProviders = s.enabledProviders || ["antigravity"];
+  const filter = isArranging ? "all" : s.activeProviderFilter || "all";
+  const statuses = s.quotaData?.providerStatuses || {};
+  const multiProvider = enabledProviders.length > 1;
+  const enabledSet = new Set(enabledProviders);
+  const hiddenSet = new Set(s.hiddenGroupIds || []);
+  const allGroups = (s.quotaData?.groups || []).filter((g) => enabledSet.has(g.providerId || "antigravity"));
+  const filtered = allGroups.filter((g) => filter === "all" || (g.providerId || "antigravity") === filter);
+  const visibleGroups = filtered.filter((g) => !hiddenSet.has(g.id));
+
+  renderProviderTabs(enabledProviders, filter, statuses, isCompact || isArranging);
+  renderUpdateBanner(latestUpdateState, isCompact || isArranging);
+  renderAccountHeaderAndBanner(latestAccountSwitcher, isCompact || isArranging);
+
+  const acct = latestAccountSwitcher;
+  const aggregate =
+    acct?.enabled && acct.aggregateUsage && enabledSet.has("antigravity") && (filter === "all" || filter === "antigravity")
+      ? acct.aggregateUsage
+      : null;
+
+  if (isArranging) {
+    const byProvider = new Map();
+    for (const g of allGroups.filter((x) => !hiddenSet.has(x.id))) {
+      const pid = g.providerId || "antigravity";
+      if (!byProvider.has(pid)) byProvider.set(pid, []);
+      byProvider.get(pid).push(g);
+    }
+    renderArrange(s, byProvider, acct?.enabled && acct.aggregateUsage ? acct.aggregateUsage : null);
+    return;
+  }
+
+  const statusCards = enabledProviders
+    .filter((pid) => filter === "all" || pid === filter)
+    .map((pid) =>
+      providerStatusesToShow(pid, statuses, visibleGroups.some((g) => (g.providerId || "antigravity") === pid), filter)
+    )
+    .filter(Boolean);
+
+  if (isCompact) {
+    const ringItems = (s.quotaData?.ringItems || []).filter((item) => {
+      const pid = item.providerId || "antigravity";
+      if (!enabledSet.has(pid)) return false;
+      if (filter !== "all" && pid !== filter) return false;
+      return !item.groupId || !hiddenSet.has(item.groupId);
+    });
+    renderPill(ringItems, statusCards, multiProvider, latestUpdateState);
+    return;
+  }
+
+  const parts = [];
+  if (s.showHeroSummary && visibleGroups.length > 0) {
+    parts.push(renderHero(visibleGroups, multiProvider && filter === "all"));
+  }
+
+  const showSectionHeaders = filter === "all" && multiProvider;
+  const sectionOrder = (s.sectionOrder || []).filter((id) => id === ACCOUNTS_SECTION_ID || enabledSet.has(id));
+  for (const id of sectionOrder) {
+    if (id === ACCOUNTS_SECTION_ID) {
+      if (aggregate) parts.push(renderAccountsSection(aggregate, Boolean(acct.isSwitching)));
+      continue;
+    }
+    if (filter !== "all" && id !== filter) continue;
+    const groups = visibleGroups.filter((g) => (g.providerId || "antigravity") === id);
+    const st = statusCards.find((c) => c.id === id);
+    if (groups.length === 0 && !st) continue;
+    const header = showSectionHeaders
+      ? `<div class="section-header"><span class="section-title">${glyph(id, 12)}${escapeHtml(providerName(id))}</span></div>`
+      : "";
+    parts.push(`
+      <div class="section" data-section-id="${escapeHtml(id)}">
+        ${header}
+        ${groups.map((g) => renderQuotaRow(g, false)).join("")}
+        ${st ? renderStatusRow(st) : ""}
+      </div>`);
+  }
+
+  if (allGroups.length === 0 && statusCards.length === 0) {
+    parts.push(`<div class="skeleton"></div><div class="skeleton" style="opacity:.6"></div>`);
+  } else if (filtered.length > 0 && visibleGroups.length === 0) {
+    parts.push(`
+      <div class="state-view">
+        <span class="state-title">All models are hidden</span>
+        <button id="show-all-btn" class="btn">Show All</button>
+      </div>`);
+  }
+
+  bentoContainer.innerHTML = parts.join("");
+
+  on("aggregate-accounts-toggle", () => {
+    isAccountPoolExpanded = !isAccountPoolExpanded;
+    if (latestRenderState) renderAll(latestRenderState);
+  });
+  bentoContainer.querySelectorAll("[data-pool-switch]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.antigravityWidget.switchAccount(btn.getAttribute("data-pool-switch"));
+    });
+  });
+  bentoContainer.querySelectorAll("[data-open-providers]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.antigravityWidget.openSettings?.("providers");
+    });
+  });
+  on("show-all-btn", () => window.antigravityWidget.showAllGroups());
+  on("hero-foot-btn", (e) => {
+    const pid = e.currentTarget.getAttribute("data-provider");
+    if (pid) window.antigravityWidget.setProviderFilter(pid);
+  });
+}
+
+// ---------- Sizing ----------
+
+function syncHeight(isCompact) {
+  requestAnimationFrame(() => {
+    const scrolls = bentoContainer.scrollHeight > bentoContainer.clientHeight + 1;
+    bentoContainer.classList.toggle("scrolls", scrolls && !isCompact);
+    if (isCompact) return;
+    // Natural height = card without the clipped part of the scrolling list.
+    const card = widgetCard.getBoundingClientRect().height;
+    const natural = Math.ceil(card - bentoContainer.clientHeight + bentoContainer.scrollHeight);
+    if (natural > 60) window.antigravityWidget.syncHeight(natural);
+  });
+}
+
+// ---------- Freshness ----------
+
+function updateFreshness() {
+  const ts = Date.parse(latestRenderState?.quotaData?.timestamp || "");
+  if (!Number.isFinite(ts)) {
+    freshnessText.textContent = "—";
+    statusDot.className = "status-dot stale";
+    return;
+  }
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  freshnessText.textContent =
+    sec < 5 ? "now" : sec < 60 ? `${sec}s ago` : sec < 3600 ? `${Math.floor(sec / 60)}m ago` : `${Math.floor(sec / 3600)}h ago`;
+  const statuses = Object.values(latestRenderState?.quotaData?.providerStatuses || {});
+  const offline = statuses.length > 0 && statuses.every((st) => st.status !== "connected");
+  statusDot.className = `status-dot${offline ? " offline" : sec > 300 ? " stale" : ""}`;
+}
+
+setInterval(updateFreshness, 1000);
+
+// ---------- State & events ----------
+
+function renderAll(s) {
+  latestRenderState = s;
+  latestAccountSwitcher = s.accountSwitcher || null;
+  latestUpdateState = s.update || null;
+  currentResolvedTheme = s.resolvedTheme || "obsidian";
+  if (s.providerMeta) latestProviderMeta = s.providerMeta;
+  widgetCard.setAttribute("data-theme", currentResolvedTheme);
+  widgetCard.setAttribute("data-density", s.hudDensity === "compact" ? "compact" : "comfortable");
+  widgetCard.classList.toggle("locked", Boolean(s.locked));
+
+  renderWidget(s);
+
+  const isCompact = Boolean(s.compact) && !s.isArranging;
+  const enabledSet = new Set(s.enabledProviders || ["antigravity"]);
+  const hiddenSet = new Set(s.hiddenGroupIds || []);
+  const filter = s.activeProviderFilter || "all";
+  const visibleGroupIds = new Set(
+    (s.quotaData?.groups || [])
+      .filter((g) => {
+        const pid = g.providerId || "antigravity";
+        return enabledSet.has(pid) && !hiddenSet.has(g.id) && (filter === "all" || pid === filter);
+      })
+      .map((g) => g.id)
+  );
+  renderAnalyticsDrawer(s.analytics || null, Boolean(s.analyticsDrawerOpen) && !s.isArranging, isCompact, visibleGroupIds);
+  updateFreshness();
+  syncHeight(isCompact);
+}
+
+window.antigravityWidget.onStateUpdate(renderAll);
+
+refreshBtn.addEventListener("click", async (e) => {
+  e.stopPropagation();
+  refreshBtn.classList.add("spinning");
+  try {
+    await window.antigravityWidget.refresh();
+  } finally {
+    refreshBtn.classList.remove("spinning");
+  }
+});
+
+menuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  window.antigravityWidget.showMenu();
+});
+
+accountBadgeBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  window.antigravityWidget.openSettings?.("accounts");
+});
+
+arrangeDoneBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  window.antigravityWidget.setArranging(false);
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && latestRenderState?.isArranging) {
+    window.antigravityWidget.setArranging(false);
+  }
+});
+
+// Right-click: row actions (pin to tray, hide, arrange) on top of the full control menu.
+window.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const row = e.target.closest?.("[data-group-id]");
+  window.antigravityWidget.showMenu(row ? { groupId: row.getAttribute("data-group-id") } : null);
+});
+
+// Keep the height in step with content that changes without a new state (fonts, images).
+new ResizeObserver(() => syncHeight(Boolean(latestRenderState?.compact) && !latestRenderState?.isArranging)).observe(bentoContainer);

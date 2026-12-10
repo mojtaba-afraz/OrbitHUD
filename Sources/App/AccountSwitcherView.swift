@@ -13,126 +13,64 @@ struct RestartAntigravityButtonView: View {
         Button {
             Task { await viewModel.restartAntigravityToApplyPendingAction() }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 if viewModel.isRestartingAntigravity {
                     ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 9.5, weight: .semibold))
                 }
-                Text(viewModel.isRestartingAntigravity ? "Restarting..." : "Restart Antigravity")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                Text(viewModel.isRestartingAntigravity ? "Restarting…" : "Restart")
             }
         }
-        .buttonStyle(.borderedProminent)
-        .tint(palette.semanticHealthy)
-        .controlSize(.mini)
+        .dsButton(.primary, palette: palette)
         .disabled(viewModel.isRestartingAntigravity)
+        .help("Restart Antigravity to apply")
     }
 }
 
-/// Reusable 1-click Smart Switch / Pending Restart banner shown when a switch or sign-in
-/// requires restarting Antigravity, or when active 5h quota drops below threshold.
+/// 1-click Smart Switch / pending-restart banner.
 struct SmartSwitchBannerView: View {
     @ObservedObject var viewModel: UsageViewModel
     let palette: ThemePalette
 
     var body: some View {
         if let pending = viewModel.pendingRestartAction {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.clockwise.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(palette.semanticWarning)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(pendingTitle(pending))
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .foregroundColor(palette.primaryText)
-                        .lineLimit(1)
-                    Text("Restart Antigravity to apply")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundColor(palette.secondaryText)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                RestartAntigravityButtonView(viewModel: viewModel, palette: palette)
-
-                Button {
-                    viewModel.clearAccountBannerMessages()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(palette.mutedText)
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(palette.semanticWarning.opacity(0.12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(palette.semanticWarning.opacity(0.45), lineWidth: 0.8)
-                    )
+            DSBanner(
+                title: pendingTitle(pending),
+                message: "Restart Antigravity to apply",
+                tint: palette.semanticWarning,
+                palette: palette,
+                onDismiss: { viewModel.clearAccountBannerMessages() },
+                leading: {
+                    Image(systemName: "arrow.clockwise.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(palette.semanticWarning)
+                },
+                actions: { RestartAntigravityButtonView(viewModel: viewModel, palette: palette) }
             )
         } else if let target = viewModel.suggestedSwitchTarget {
             let pct = target.effectiveFiveHourPercent()
-            HStack(spacing: 8) {
-                AccountAvatarView(
-                    iconName: target.iconName ?? "arrow.triangle.2.circlepath",
-                    iconColor: target.iconColor ?? AccountColorPreset.amber.rawValue,
-                    initials: target.displayInitials,
-                    isActive: false,
-                    size: 22,
-                    palette: palette
-                )
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("5h quota low")
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .foregroundColor(palette.primaryText)
-                    Text("Switch to \(target.label) (\(pct)% 5h)")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundColor(palette.secondaryText)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    Task { await viewModel.switchToAccount(id: target.id) }
-                } label: {
-                    Text(viewModel.isSwitchingAccount ? "Switching..." : "Switch")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.semanticHealthy)
-                .controlSize(.mini)
-                .disabled(viewModel.isSwitchingAccount)
-
-                Button {
-                    viewModel.dismissSuggestedSwitch()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(palette.mutedText)
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss suggestion")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(palette.semanticWarning.opacity(0.12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(palette.semanticWarning.opacity(0.45), lineWidth: 0.8)
+            DSBanner(
+                title: "5h quota running low",
+                message: "Switch to \(target.label) · \(pct)% left",
+                tint: palette.semanticWarning,
+                palette: palette,
+                onDismiss: { viewModel.dismissSuggestedSwitch() },
+                leading: {
+                    AccountAvatarView(
+                        iconName: target.iconName,
+                        iconColor: target.iconColor,
+                        initials: target.displayInitials,
+                        isActive: false,
+                        size: 22,
+                        palette: palette
                     )
+                },
+                actions: {
+                    Button(viewModel.isSwitchingAccount ? "Switching…" : "Switch") {
+                        Task { await viewModel.switchToAccount(id: target.id) }
+                    }
+                    .dsButton(.primary, palette: palette)
+                    .disabled(viewModel.isSwitchingAccount)
+                }
             )
         }
     }
@@ -140,9 +78,9 @@ struct SmartSwitchBannerView: View {
     private func pendingTitle(_ action: PendingAntigravityRestartAction) -> String {
         switch action {
         case .switchToProfile(_, let label):
-            return "Switch staged: \(label)"
+            return "Switch to \(label) is ready"
         case .addNewAccount:
-            return "Ready for new sign-in"
+            return "Ready for a new sign-in"
         }
     }
 }
@@ -410,8 +348,7 @@ struct AccountAppearancePopoverView: View {
     }
 }
 
-/// Glassmorphic account profile card with inline icon/name customization, 5h/weekly quota bars,
-/// live reset countdowns, confirmed switch, and delete action.
+/// Account card: identity, 5h / weekly meters with reset countdowns, confirmed switch and remove.
 struct AccountProfileCardView: View {
     let profile: AntigravityAccountProfile
     var isBestRecommended: Bool = false
@@ -426,259 +363,207 @@ struct AccountProfileCardView: View {
     var body: some View {
         let now = Date()
         let status = profile.computedStatus(now: now)
-        let fhPct = profile.effectiveFiveHourPercent(now: now)
-        let wkPct = profile.effectiveWeeklyPercent(now: now)
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 9) {
-                Button {
-                    isEditingAppearance = true
-                } label: {
-                    avatarBadge
-                }
-                .buttonStyle(.plain)
-                .help("Customize icon, color & name")
-                .popover(isPresented: $isEditingAppearance, arrowEdge: .bottom) {
-                    AccountAppearancePopoverView(
-                        profile: profile,
-                        viewModel: viewModel,
-                        palette: palette,
-                        isPresented: $isEditingAppearance
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(profile.label)
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .foregroundColor(palette.primaryText)
-                            .lineLimit(1)
-
-                        Button {
-                            isEditingAppearance = true
-                        } label: {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundColor(palette.mutedText)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Customize icon, color & name")
-
-                        planBadge(profile.plan)
-
-                        if isBestRecommended {
-                            bestBadge
-                        }
+        DSSurface(palette: palette, padding: compact ? DS.Space.s + 2 : DS.Space.m, tint: profile.isActive ? palette.semanticHealthy : nil) {
+            VStack(alignment: .leading, spacing: DS.Space.s + 2) {
+                HStack(spacing: DS.Space.s + 2) {
+                    Button {
+                        isEditingAppearance = true
+                    } label: {
+                        AccountAvatarView(
+                            iconName: profile.iconName,
+                            iconColor: profile.iconColor,
+                            initials: profile.displayInitials,
+                            isActive: profile.isActive,
+                            size: 28,
+                            palette: palette
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Customize icon, color & name")
+                    .popover(isPresented: $isEditingAppearance, arrowEdge: .bottom) {
+                        AccountAppearancePopoverView(
+                            profile: profile,
+                            viewModel: viewModel,
+                            palette: palette,
+                            isPresented: $isEditingAppearance
+                        )
                     }
 
-                    Text(profile.email)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(palette.mutedText)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                statusBadge(status)
-            }
-
-            // Dual quota bars (5h & Weekly)
-            HStack(spacing: 10) {
-                quotaMiniColumn(
-                    title: "5h Limit",
-                    percent: fhPct,
-                    fraction: profile.effectiveFiveHourFraction(now: now),
-                    countdown: profile.formattedResetCountdown(for: profile.fiveHourResetTime, now: now)
-                )
-
-                quotaMiniColumn(
-                    title: "Weekly",
-                    percent: wkPct,
-                    fraction: profile.effectiveWeeklyFraction(now: now),
-                    countdown: profile.formattedResetCountdown(for: profile.weeklyResetTime, now: now)
-                )
-            }
-
-            // Action row
-            if !profile.isActive {
-                if confirmingSwitch {
-                    HStack(spacing: 6) {
-                        Text("Switch Antigravity to \(profile.label)?")
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .foregroundColor(palette.primaryText)
-                            .lineLimit(1)
-                        Spacer()
-                        Button("Cancel") { confirmingSwitch = false }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        Button("Confirm") {
-                            confirmingSwitch = false
-                            Task { await viewModel.switchToAccount(id: profile.id) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(palette.semanticHealthy)
-                        .controlSize(.mini)
-                        .disabled(viewModel.isSwitchingAccount)
-                    }
-                    .padding(.top, 2)
-                } else if confirmingDelete {
-                    HStack(spacing: 6) {
-                        Text("Remove \(profile.label) from vault?")
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .foregroundColor(palette.semanticWarning)
-                            .lineLimit(1)
-                        Spacer()
-                        Button("Cancel") { confirmingDelete = false }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        Button("Remove") {
-                            confirmingDelete = false
-                            viewModel.deleteAccount(id: profile.id)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.red.opacity(0.85))
-                        .controlSize(.mini)
-                    }
-                    .padding(.top, 2)
-                } else {
-                    HStack(spacing: 6) {
-                        Spacer()
-                        Button {
-                            confirmingDelete = true
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundColor(palette.mutedText)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .help("Remove saved account")
-                        .disabled(viewModel.isSwitchingAccount)
-
-                        Button {
-                            confirmingSwitch = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.left.arrow.right")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Text("Switch")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: DS.Space.xs + 1) {
+                            Text(profile.label)
+                                .font(DS.Font.bodyStrong)
+                                .foregroundColor(palette.primaryText)
+                                .lineLimit(1)
+                            DSChip(text: profile.plan, tint: planColor(profile.plan), palette: palette)
+                            if isBestRecommended && !profile.isActive {
+                                DSChip(text: "Best", tint: palette.accentCyan, palette: palette)
                             }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(palette.semanticHealthy)
-                        .controlSize(.mini)
-                        .disabled(viewModel.isSwitchingAccount)
+                        Text(profile.email)
+                            .font(DS.Font.caption)
+                            .foregroundColor(palette.mutedText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
+
+                    Spacer(minLength: DS.Space.xs)
+
+                    DSChip(text: status.displayTitle, dot: statusColor(status), palette: palette)
+                }
+
+                if status == .needsRelogin {
+                    Text("Session expired — switch to this account and sign in again to restore it.")
+                        .font(DS.Font.caption)
+                        .foregroundColor(palette.semanticCritical)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(spacing: 5) {
+                        quotaLine(
+                            label: "5h",
+                            percent: profile.effectiveFiveHourPercent(now: now),
+                            fraction: profile.effectiveFiveHourFraction(now: now),
+                            resetTime: profile.fiveHourResetTime,
+                            now: now
+                        )
+                        quotaLine(
+                            label: "Week",
+                            percent: profile.effectiveWeeklyPercent(now: now),
+                            fraction: profile.effectiveWeeklyFraction(now: now),
+                            resetTime: profile.weeklyResetTime,
+                            now: now
+                        )
+                    }
+                }
+
+                if !profile.isActive {
+                    actionRow
                 }
             }
         }
-        .padding(compact ? 9 : 11)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(profile.isActive ? palette.controlActiveFill.opacity(0.85) : palette.cardFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(
-                            profile.isActive ? palette.semanticHealthy.opacity(0.55) : palette.controlBorder.opacity(0.55),
-                            lineWidth: profile.isActive ? 1.0 : 0.7
-                        )
-                )
-        )
-    }
-
-    private var avatarBadge: some View {
-        AccountAvatarView(
-            iconName: profile.iconName,
-            iconColor: profile.iconColor,
-            initials: profile.displayInitials,
-            isActive: profile.isActive,
-            size: 28,
-            palette: palette
-        )
-    }
-
-    private var bestBadge: some View {
-        HStack(spacing: 2.5) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 8, weight: .bold))
-            Text("Best")
-                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+        .contextMenu {
+            Button("Customize…") { isEditingAppearance = true }
+            if !profile.isActive {
+                Button("Switch to \(profile.label)") { confirmingSwitch = true }
+                Divider()
+                Button("Remove from Vault…") { confirmingDelete = true }
+            }
         }
-        .foregroundColor(palette.accentCyan)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(
-            Capsule()
-                .fill(palette.accentCyan.opacity(0.15))
-        )
+        .animation(DS.Motion.quick, value: confirmingSwitch)
+        .animation(DS.Motion.quick, value: confirmingDelete)
     }
 
-    private func planBadge(_ plan: String) -> some View {
-        let lower = plan.lowercased()
-        let color: Color = {
-            if lower.contains("ultra") { return palette.accentCyan }
-            if lower.contains("pro") || lower.contains("plus") || lower.contains("enterprise") {
-                return palette.semanticHealthy
+    @ViewBuilder
+    private var actionRow: some View {
+        if confirmingSwitch {
+            HStack(spacing: DS.Space.xs + 2) {
+                Text("Switch Antigravity to \(profile.label)?")
+                    .font(DS.Font.caption)
+                    .foregroundColor(palette.primaryText)
+                    .lineLimit(1)
+                Spacer(minLength: DS.Space.xs)
+                Button("Cancel") { confirmingSwitch = false }
+                    .dsButton(.ghost, palette: palette)
+                Button("Switch") {
+                    confirmingSwitch = false
+                    Task { await viewModel.switchToAccount(id: profile.id) }
+                }
+                .dsButton(.primary, palette: palette)
+                .disabled(viewModel.isSwitchingAccount)
             }
-            return palette.secondaryText
-        }()
-
-        return Text(plan)
-            .font(.system(size: 9, weight: .bold, design: .rounded))
-            .foregroundColor(color)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(
-                Capsule()
-                    .fill(palette.controlFill)
-            )
-    }
-
-    private func statusBadge(_ status: AccountProfileStatus) -> some View {
-        let color: Color = {
-            switch status {
-            case .active: return palette.semanticHealthy
-            case .ready: return Color(red: 0.22, green: 0.74, blue: 0.97)
-            case .cooldown: return palette.semanticWarning
-            case .needsRelogin: return Color(red: 1.0, green: 0.36, blue: 0.36)
+        } else if confirmingDelete {
+            HStack(spacing: DS.Space.xs + 2) {
+                Text("Remove \(profile.label) from the vault?")
+                    .font(DS.Font.caption)
+                    .foregroundColor(palette.semanticCritical)
+                    .lineLimit(1)
+                Spacer(minLength: DS.Space.xs)
+                Button("Cancel") { confirmingDelete = false }
+                    .dsButton(.ghost, palette: palette)
+                Button("Remove") {
+                    confirmingDelete = false
+                    viewModel.deleteAccount(id: profile.id)
+                }
+                .dsButton(.primary, palette: palette, tint: palette.semanticCritical)
             }
-        }()
-
-        return Text(status.displayTitle)
-            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-            .foregroundColor(color)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
-            .background(
-                Capsule()
-                    .fill(color.opacity(0.15))
-            )
-    }
-
-    private func quotaMiniColumn(title: String, percent: Int, fraction: Double, countdown: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundColor(palette.mutedText)
+        } else {
+            HStack(spacing: DS.Space.xs + 2) {
                 Spacer()
-                Text("\(percent)%")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(palette.semanticColor(for: fraction))
+                Button {
+                    confirmingDelete = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .dsButton(.icon, palette: palette)
+                .help("Remove saved account")
+                .disabled(viewModel.isSwitchingAccount)
+
+                Button {
+                    confirmingSwitch = true
+                } label: {
+                    Label("Switch", systemImage: "arrow.left.arrow.right")
+                }
+                .dsButton(.secondary, palette: palette)
+                .disabled(viewModel.isSwitchingAccount)
             }
-            GlassProgressBar(fraction: fraction, height: 3.5, palette: palette)
+        }
+    }
+
+    private func planColor(_ plan: String) -> Color? {
+        let lower = plan.lowercased()
+        if lower.contains("ultra") { return palette.accentCyan }
+        if lower.contains("pro") || lower.contains("plus") || lower.contains("enterprise") { return palette.semanticHealthy }
+        return nil
+    }
+
+    private func statusColor(_ status: AccountProfileStatus) -> Color {
+        switch status {
+        case .active: return palette.semanticHealthy
+        case .ready: return palette.accentCyan
+        case .cooldown: return palette.semanticWarning
+        case .needsRelogin: return palette.semanticCritical
+        }
+    }
+
+    /// Same compact column format as the quota rows: "4d 3h", or "full" once at 100% / refilled.
+    private func shortCountdown(percent: Int, resetTime: Date?, now: Date) -> String {
+        guard percent < 100, let resetTime, resetTime > now else { return "full" }
+        let minutes = Int(resetTime.timeIntervalSince(now) / 60)
+        let days = minutes / 1440, hours = (minutes % 1440) / 60, mins = minutes % 60
+        if days > 0 { return hours > 0 ? "\(days)d \(hours)h" : "\(days)d" }
+        if hours > 0 { return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h" }
+        return "\(max(mins, 1))m"
+    }
+
+    private func quotaLine(label: String, percent: Int, fraction: Double, resetTime: Date?, now: Date) -> some View {
+        let countdown = shortCountdown(percent: percent, resetTime: resetTime, now: now)
+        return quotaLineBody(label: label, percent: percent, fraction: fraction, countdown: countdown)
+            .help("\(label): \(percent)% left · \(profile.formattedResetCountdown(for: resetTime, now: now))")
+    }
+
+    private func quotaLineBody(label: String, percent: Int, fraction: Double, countdown: String) -> some View {
+        HStack(spacing: DS.Space.s) {
+            Text(label)
+                .font(DS.Font.caption)
+                .foregroundColor(palette.mutedText)
+                .frame(width: 40, alignment: .leading)
+            DSMeter(fraction: fraction, height: 5, palette: palette)
+            Text("\(percent)%")
+                .font(DS.Font.number(12, weight: .semibold))
+                .foregroundColor(fraction <= 0.40 ? palette.semanticColor(for: fraction) : palette.primaryText)
+                .frame(width: 38, alignment: .trailing)
             Text(countdown)
-                .font(.system(size: 9, weight: .medium, design: .rounded))
+                .font(DS.Font.number(11, weight: .medium))
                 .foregroundColor(palette.mutedText)
                 .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 48, alignment: .trailing)
         }
-        .frame(maxWidth: .infinity)
     }
 }
 
-/// Compact Accounts panel embedded inside the Menu Bar popover (`Accounts` tab).
+/// Accounts tab of the menu bar popover.
 struct AccountSwitcherPanelView: View {
     @ObservedObject var viewModel: UsageViewModel
     let palette: ThemePalette
@@ -687,9 +572,19 @@ struct AccountSwitcherPanelView: View {
         if !viewModel.accountSwitcherEnabled {
             optInOnboardingCard
         } else {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: DS.Space.s + 2) {
                 if viewModel.isAwaitingNewAccountLogin {
-                    awaitingLoginBanner
+                    DSBanner(
+                        title: "Waiting for sign-in",
+                        message: "Sign in with Google inside Antigravity",
+                        tint: palette.accentCyan,
+                        palette: palette,
+                        leading: { ProgressView().controlSize(.small) },
+                        actions: {
+                            Button("Cancel") { viewModel.cancelAddAccountFlow() }
+                                .dsButton(.secondary, palette: palette)
+                        }
+                    )
                 }
 
                 if let err = viewModel.accountSwitcherError {
@@ -699,12 +594,10 @@ struct AccountSwitcherPanelView: View {
                 }
 
                 if viewModel.savedAccounts.isEmpty {
-                    emptyVaultCard
-                } else if viewModel.savedAccounts.count > 2 {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        accountsList
-                    }
-                    .frame(height: 230)
+                    DSStateView(
+                        kind: .empty(title: "No saved accounts yet", message: "Snapshot the account you're signed into right now to start your vault."),
+                        palette: palette
+                    )
                 } else {
                     accountsList
                 }
@@ -715,134 +608,78 @@ struct AccountSwitcherPanelView: View {
     }
 
     private var optInOnboardingCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Image(systemName: "person.2.circle.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(palette.semanticHealthy)
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Antigravity Account Switcher")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundColor(palette.primaryText)
-                    Text("Opt-in multi-account switching with encrypted Keychain vault.")
-                        .font(.system(size: 10.5, design: .rounded))
-                        .foregroundColor(palette.mutedText)
+        DSSurface(palette: palette, padding: DS.Space.m) {
+            VStack(alignment: .leading, spacing: DS.Space.m) {
+                HStack(spacing: DS.Space.s + 2) {
+                    Image(systemName: "person.2.circle.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(palette.semanticHealthy)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Multiple Antigravity accounts")
+                            .font(DS.Font.title)
+                            .foregroundColor(palette.primaryText)
+                        Text("Switch before you hit zero — without losing chats.")
+                            .font(DS.Font.caption)
+                            .foregroundColor(palette.mutedText)
+                    }
                 }
-            }
 
-            Text("• Stores backup sessions encrypted in macOS Keychain\n• Preserves all chat history and workspaces\n• Zero DOM injection or third-party proxy")
-                .font(.system(size: 10.5, design: .rounded))
-                .foregroundColor(palette.secondaryText)
-                .lineSpacing(2)
-
-            HStack {
-                Button("Enable Account Switcher") {
-                    viewModel.setAccountSwitcherEnabled(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    bullet("lock.fill", "Sessions are encrypted in your macOS Keychain")
+                    bullet("bubble.left.and.bubble.right.fill", "Chat history and workspaces are preserved")
+                    bullet("network.slash", "No proxy, no injection, nothing leaves your Mac")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.semanticHealthy)
-                .controlSize(.small)
 
-                Spacer()
-
-                Button("Settings") {
-                    viewModel.openSettings(tab: .accounts)
+                HStack(spacing: DS.Space.s) {
+                    Button("Enable Accounts") { viewModel.setAccountSwitcherEnabled(true) }
+                        .dsButton(.primary, palette: palette)
+                    Button("Learn More") { viewModel.openSettings(tab: .accounts) }
+                        .dsButton(.ghost, palette: palette)
+                    Spacer()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(palette.cardFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.controlBorder.opacity(0.6), lineWidth: 0.7)
-                )
-        )
     }
 
-    private var awaitingLoginBanner: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.mini)
-            Text("Waiting for new Google sign-in in Antigravity...")
-                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                .foregroundColor(palette.primaryText)
-                .lineLimit(2)
-            Spacer()
-            Button("Cancel") {
-                viewModel.cancelAddAccountFlow()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+    private func bullet(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: DS.Space.s) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(palette.mutedText)
+                .frame(width: 14)
+            Text(text)
+                .font(DS.Font.caption)
+                .foregroundColor(palette.secondaryText)
         }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.14))
-        )
     }
 
     private func statusBanner(text: String, isError: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
+        let tint = isError ? palette.semanticWarning : palette.semanticHealthy
+        return DSBanner(
+            title: isError ? "Something went wrong" : "Done",
+            message: text,
+            tint: tint,
+            palette: palette,
+            onDismiss: { viewModel.clearAccountBannerMessages() },
+            leading: {
                 Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundColor(isError ? palette.semanticWarning : palette.semanticHealthy)
-                    .padding(.top, 1)
-                Text(text)
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundColor(palette.primaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Button {
-                    viewModel.clearAccountBannerMessages()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(palette.mutedText)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if viewModel.pendingRestartAction != nil {
-                HStack {
-                    Spacer()
+                    .font(.system(size: 14))
+                    .foregroundColor(tint)
+            },
+            actions: {
+                if viewModel.pendingRestartAction != nil {
                     RestartAntigravityButtonView(viewModel: viewModel, palette: palette)
                 }
             }
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill((isError ? palette.semanticWarning : palette.semanticHealthy).opacity(0.12))
         )
-    }
-
-    private var emptyVaultCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("No saved accounts yet")
-                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                .foregroundColor(palette.primaryText)
-            Text("Click \"Snapshot Current\" while signed into Antigravity to save your first account.")
-                .font(.system(size: 10.5, design: .rounded))
-                .foregroundColor(palette.mutedText)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(palette.cardFill)
-        )
+        .help(text)
     }
 
     private var accountsList: some View {
         let now = Date()
         let ordered = viewModel.sortedSavedAccounts(relativeTo: now)
         let bestId = viewModel.bestAccountId(relativeTo: now)
-        return VStack(spacing: 7) {
+        return VStack(spacing: DS.Space.s) {
             ForEach(ordered) { profile in
                 AccountProfileCardView(
                     profile: profile,
@@ -856,35 +693,23 @@ struct AccountSwitcherPanelView: View {
     }
 
     private var actionFooter: some View {
-        HStack(spacing: 6) {
-            Button {
-                Task { await viewModel.snapshotCurrentAccount() }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "camera")
-                        .font(.system(size: 10))
-                    Text("Snapshot")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(viewModel.isSwitchingAccount)
-
+        HStack(spacing: DS.Space.s - 2) {
             Button {
                 Task { await viewModel.beginAddAccountFlow() }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "person.badge.plus")
-                        .font(.system(size: 10))
-                    Text("Add Account")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                }
+                Label("Add Account", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.semanticHealthy)
-            .controlSize(.small)
+            .dsButton(.primary, palette: palette)
             .disabled(viewModel.isSwitchingAccount || viewModel.isAwaitingNewAccountLogin)
+
+            Button {
+                Task { await viewModel.snapshotCurrentAccount() }
+            } label: {
+                Label("Save Current", systemImage: "square.and.arrow.down")
+            }
+            .dsButton(.secondary, palette: palette)
+            .disabled(viewModel.isSwitchingAccount)
+            .help("Save the account you're signed into right now")
 
             Spacer()
 
@@ -892,312 +717,169 @@ struct AccountSwitcherPanelView: View {
                 viewModel.openSettings(tab: .accounts)
             } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 10.5))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Configure Smart Switch & Auto-Switch")
+            .dsButton(.icon, palette: palette)
+            .help("Smart Switch & Auto-Switch settings")
         }
     }
 }
 
-/// Bento card in the Usage tab showing pooled/aggregated quota across all saved Antigravity accounts
-/// alongside an unmistakably nested drawer of per-account sub-rows sorted by current value.
-struct AggregatedAccountsBentoCardView: View {
+/// Pooled capacity across all saved Antigravity accounts, with an expandable per-account list
+/// sorted by current value.
+struct AccountPoolSectionView: View {
     let aggregate: AggregatedAccountsUsage
     let now: Date
     @ObservedObject var viewModel: UsageViewModel
     let palette: ThemePalette
+    @Environment(\.dsMetrics) private var metrics
 
     var body: some View {
-        let agyAccent = UsageWidgetLayout.accentColor(for: QuotaProviderID.antigravity.rawValue)
-
-        return GlassBentoCard(palette: palette, cornerRadius: 15, padding: 11) {
-            VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        viewModel.isAccountPoolExpanded.toggle()
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 12) {
-                            GlassCircularGauge(
-                                fraction: aggregate.fiveHourAverageFraction,
-                                size: 46,
-                                lineWidth: 4.5,
-                                fontSize: 13,
-                                palette: palette
-                            )
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                    Image(systemName: "person.2.fill")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(agyAccent)
-                                        .frame(width: 19, height: 19)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(agyAccent.opacity(0.14))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                        .strokeBorder(agyAccent.opacity(0.34), lineWidth: 0.6)
-                                                )
-                                        )
-
-                                    Text("All Accounts")
-                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                        .foregroundColor(palette.primaryText)
-                                        .lineLimit(1)
-
-                                    Text("\(aggregate.totalAccounts)")
-                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(palette.secondaryText)
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(palette.controlFill))
-
-                                    Spacer()
-
-                                    Text("5h: \(aggregate.formattedFiveHourPool)")
-                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(palette.semanticColor(for: aggregate.fiveHourAverageFraction))
-                                }
-
-                                VStack(alignment: .leading, spacing: 3.5) {
-                                    HStack {
-                                        Text("Weekly pool")
-                                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                            .foregroundColor(palette.mutedText)
-
-                                        Spacer()
-
-                                        Text("\(aggregate.weeklyAveragePercent)% · \(aggregate.formattedWeeklyPool)")
-                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                            .monospacedDigit()
-                                            .foregroundColor(palette.secondaryText)
-                                    }
-
-                                    GlassProgressBar(fraction: aggregate.weeklyAverageFraction, height: 4, palette: palette)
-                                }
-                            }
+        VStack(alignment: .leading, spacing: DS.Space.xs + 2) {
+            Button {
+                withAnimation(DS.Motion.standard) { viewModel.isAccountPoolExpanded.toggle() }
+            } label: {
+                DSSectionHeader(title: "Accounts · \(aggregate.totalAccounts)", palette: palette) {
+                    HStack(spacing: DS.Space.xs) {
+                        DSChip(
+                            text: "\(aggregate.usableAccountsCount)/\(aggregate.totalAccounts) usable",
+                            dot: aggregate.usableAccountsCount > 0 ? palette.semanticHealthy : palette.mutedText,
+                            palette: palette
+                        )
+                        if aggregate.needsReloginCount > 0 {
+                            DSChip(text: "\(aggregate.needsReloginCount) sign-in", dot: palette.semanticCritical, palette: palette)
                         }
-
-                        HStack(spacing: 6) {
-                            statusChip(
-                                color: aggregate.usableAccountsCount > 0 ? palette.semanticHealthy : palette.mutedText,
-                                text: "\(aggregate.usableAccountsCount)/\(aggregate.totalAccounts) usable"
-                            )
-
-                            if aggregate.cooldownCount > 0 {
-                                statusChip(
-                                    color: palette.semanticWarning,
-                                    text: "\(aggregate.cooldownCount) cooldown"
-                                )
-                            }
-
-                            if aggregate.needsReloginCount > 0 {
-                                statusChip(
-                                    color: palette.semanticCritical,
-                                    text: "\(aggregate.needsReloginCount) re-login"
-                                )
-                            }
-
-                            if aggregate.fiveHourAveragePercent < 100,
-                               let nextReset = aggregate.formattedNextFiveHourReset(relativeTo: now) {
-                                Text("↻ \(nextReset)")
-                                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundColor(palette.mutedText)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer(minLength: 4)
-
-                            Image(systemName: viewModel.isAccountPoolExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(palette.mutedText)
-                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(palette.mutedText)
+                            .rotationEffect(.degrees(viewModel.isAccountPoolExpanded ? 90 : 0))
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(viewModel.isAccountPoolExpanded ? "Collapse accounts" : "Expand accounts")
 
-                if viewModel.isAccountPoolExpanded {
-                    Divider()
-                        .overlay(palette.divider)
+            DSSurface(palette: palette, padding: DS.Space.xs) {
+                VStack(alignment: .leading, spacing: 0) {
+                    poolSummary
+                        .padding(.horizontal, DS.Space.s + 2)
+                        .padding(.vertical, metrics.rowVerticalPadding)
 
-                    VStack(spacing: 6) {
+                    if viewModel.isAccountPoolExpanded {
                         ForEach(aggregate.accounts) { item in
-                            nestedAccountRow(item)
+                            Rectangle().fill(palette.divider).frame(height: 1).padding(.horizontal, DS.Space.s + 2)
+                            accountRow(item)
                         }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    .padding(.leading, 10)
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(agyAccent.opacity(0.42))
-                            .frame(width: 2)
-                            .padding(.vertical, 3)
-                    }
-                    .padding(.leading, 8)
                 }
             }
         }
     }
 
-    private func statusChip(color: Color, text: String) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 5, height: 5)
-            Text(text)
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundColor(palette.secondaryText)
-                .lineLimit(1)
+    private var poolSummary: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: DS.Space.xs + 2) {
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(UsageWidgetLayout.accentColor(for: QuotaProviderID.antigravity.rawValue))
+                Text("Pooled capacity")
+                    .font(DS.Font.bodyStrong)
+                    .foregroundColor(palette.primaryText)
+                Spacer(minLength: DS.Space.xs)
+                if aggregate.fiveHourAveragePercent < 100,
+                   let nextReset = aggregate.formattedNextFiveHourReset(relativeTo: now) {
+                    Text("next reset \(nextReset)")
+                        .font(DS.Font.number(11, weight: .medium))
+                        .foregroundColor(palette.mutedText)
+                }
+            }
+            poolLine(label: "5h", fraction: aggregate.fiveHourAverageFraction, percent: aggregate.fiveHourAveragePercent)
+            poolLine(label: "Week", fraction: aggregate.weeklyAverageFraction, percent: aggregate.weeklyAveragePercent)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Capsule().fill(palette.controlFill))
+        .help("Average remaining across \(aggregate.totalAccounts) accounts · 5h \(aggregate.formattedFiveHourPool) · Week \(aggregate.formattedWeeklyPool) account-equivalents")
     }
 
-    private func nestedAccountRow(_ item: AccountUsageBreakdownItem) -> some View {
-        let statusColor: Color = {
-            switch item.status {
-            case .active: return palette.semanticHealthy
-            case .ready: return palette.accentCyan
-            case .cooldown: return palette.semanticWarning
-            case .needsRelogin: return palette.semanticCritical
-            }
-        }()
+    private func poolLine(label: String, fraction: Double, percent: Int) -> some View {
+        HStack(spacing: DS.Space.s) {
+            Text(label)
+                .font(DS.Font.caption)
+                .foregroundColor(palette.mutedText)
+                .frame(width: 40, alignment: .leading)
+            DSMeter(fraction: fraction, height: 5, palette: palette)
+            Text("\(percent)%")
+                .font(DS.Font.number(12, weight: .semibold))
+                .foregroundColor(fraction <= 0.40 ? palette.semanticColor(for: fraction) : palette.primaryText)
+                .dsNumericTransition(Double(percent))
+                .frame(width: 38, alignment: .trailing)
+            Text("avg")
+                .font(DS.Font.caption)
+                .foregroundColor(palette.mutedText)
+                .frame(width: 48, alignment: .trailing)
+        }
+    }
 
-        let showSwitchButton = !item.isActive && item.status == .ready
+    private func accountRow(_ item: AccountUsageBreakdownItem) -> some View {
+        let canSwitch = !item.isActive && item.status == .ready
+        return HStack(spacing: DS.Space.s) {
+            AccountAvatarView(
+                iconName: item.iconName,
+                iconColor: item.iconColor,
+                initials: AccountAvatarStyle.initials(from: item.label, email: item.email),
+                isActive: item.isActive,
+                size: 22,
+                palette: palette
+            )
 
-        return HStack(spacing: 8) {
-            if item.status == .needsRelogin {
-                ZStack {
-                    GlassCircularGauge(
-                        fraction: 0.0,
-                        size: 30,
-                        lineWidth: 3.0,
-                        showPercentageText: false,
-                        palette: palette
-                    )
-                    Text("!")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundColor(palette.semanticCritical)
-                }
-            } else {
-                GlassCircularGauge(
-                    fraction: item.fiveHourFraction,
-                    size: 30,
-                    lineWidth: 3.0,
-                    fontSize: 9.5,
-                    palette: palette
-                )
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4.5) {
-                    AccountAvatarView(
-                        iconName: item.iconName,
-                        iconColor: item.iconColor,
-                        initials: AccountAvatarStyle.initials(from: item.label, email: item.email),
-                        isActive: item.isActive,
-                        size: 17,
-                        palette: palette
-                    )
-
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: DS.Space.xs) {
                     Text(item.label)
-                        .font(.system(size: 11, weight: item.isActive ? .semibold : .medium, design: .rounded))
+                        .font(DS.Font.bodyStrong)
                         .foregroundColor(palette.primaryText)
                         .lineLimit(1)
-
-                    Text(item.status.displayTitle)
-                        .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .foregroundColor(statusColor)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(statusColor.opacity(0.15)))
-
-                    if item.isRecommended {
-                        HStack(spacing: 2) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 7.5, weight: .bold))
-                            Text("Best")
-                                .font(.system(size: 8, weight: .bold, design: .rounded))
-                        }
-                        .foregroundColor(palette.accentCyan)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(palette.accentCyan.opacity(0.14)))
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if showSwitchButton {
-                        Button("Switch") {
-                            Task { await viewModel.switchToAccount(id: item.id) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                        .disabled(viewModel.isSwitchingAccount)
-                    } else if item.status != .needsRelogin {
-                        Text(
-                            item.fiveHourShortReset.map { "5h: \(item.fiveHourPercent)% · \($0)" }
-                                ?? "5h \(item.fiveHourPercent)%"
-                        )
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(palette.semanticColor(for: item.fiveHourFraction))
+                    if item.isActive {
+                        DSChip(text: "Active", tint: palette.semanticHealthy, palette: palette)
+                    } else if item.isRecommended {
+                        DSChip(text: "Best", tint: palette.accentCyan, palette: palette)
                     }
                 }
-
-                if item.status == .needsRelogin {
-                    Text("Session expired — sign in to restore")
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundColor(palette.semanticCritical)
-                        .lineLimit(1)
-                } else {
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        HStack {
-                            Text("Weekly")
-                                .font(.system(size: 9, weight: .medium, design: .rounded))
-                                .foregroundColor(palette.mutedText)
-
-                            Spacer()
-
-                            Text(
-                                showSwitchButton && item.fiveHourShortReset != nil
-                                    ? "5h ↻ \(item.fiveHourShortReset!) · Wk \(item.weeklyPercent)%"
-                                    : "\(item.weeklyPercent)% left"
-                            )
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(palette.secondaryText)
-                        }
-
-                        GlassProgressBar(fraction: item.weeklyFraction, height: 3, palette: palette)
+                Group {
+                    if item.status == .needsRelogin {
+                        Text("Session expired — sign in again")
+                            .foregroundColor(palette.semanticCritical)
+                    } else {
+                        Text("Week \(item.weeklyPercent)%" + (item.fiveHourShortReset.map { " · 5h resets \($0)" } ?? ""))
+                            .foregroundColor(palette.mutedText)
                     }
                 }
+                .font(DS.Font.caption)
+                .monospacedDigit()
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: DS.Space.xs)
+
+            if item.status != .needsRelogin {
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text("\(item.fiveHourPercent)%")
+                        .font(DS.Font.number(12, weight: .semibold))
+                        .foregroundColor(item.fiveHourFraction <= 0.40 ? palette.semanticColor(for: item.fiveHourFraction) : palette.primaryText)
+                    DSMeter(fraction: item.fiveHourFraction, height: 3, palette: palette)
+                        .frame(width: 44)
+                }
+                .help("5h window: \(item.fiveHourPercent)% left")
+            }
+
+            if canSwitch {
+                Button(viewModel.isSwitchingAccount ? "…" : "Switch") {
+                    Task { await viewModel.switchToAccount(id: item.id) }
+                }
+                .dsButton(.secondary, palette: palette)
+                .disabled(viewModel.isSwitchingAccount)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(item.isActive ? palette.controlActiveFill.opacity(0.50) : palette.controlFill.opacity(0.45))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(
-                            item.isActive
-                                ? palette.semanticHealthy.opacity(0.42)
-                                : palette.controlBorder.opacity(0.28),
-                            lineWidth: item.isActive ? 0.9 : 0.6
-                        )
-                )
-        )
+        .padding(.horizontal, DS.Space.s + 2)
+        .padding(.vertical, metrics.rowVerticalPadding)
+        .accessibilityElement(children: .combine)
     }
 }

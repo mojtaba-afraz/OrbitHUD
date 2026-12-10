@@ -36,15 +36,18 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
             isNewWindow = false
         } else {
             let created = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 620, height: 520),
-                styleMask: [.titled, .closable, .miniaturizable],
+                contentRect: NSRect(x: 0, y: 0, width: 780, height: 600),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
             created.title = "OrbitHUD Settings"
             created.isReleasedWhenClosed = false
             created.delegate = self
-            created.titlebarAppearsTransparent = false
+            created.titlebarAppearsTransparent = true
+            created.titleVisibility = .hidden
+            created.minSize = NSSize(width: 720, height: 500)
+            created.setFrameAutosaveName("OrbitHUDSettingsWindow")
             window = created
             targetWindow = created
             isNewWindow = true
@@ -54,9 +57,11 @@ final class SettingsWindowManager: NSObject, NSWindowDelegate {
         if targetWindow.contentViewController == nil {
             let rootView = SettingsView(viewModel: viewModel, windowState: windowState)
             let controller = NSHostingController(rootView: rootView)
+            // Only enforce the minimum size so the window stays freely resizable.
+            controller.sizingOptions = [.minSize]
             targetWindow.contentViewController = controller
-            targetWindow.setContentSize(NSSize(width: 620, height: 520))
-            if isNewWindow {
+            if isNewWindow && !targetWindow.setFrameUsingName("OrbitHUDSettingsWindow") {
+                targetWindow.setContentSize(NSSize(width: 780, height: 600))
                 targetWindow.center()
             }
         }

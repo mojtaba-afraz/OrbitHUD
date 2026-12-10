@@ -85,7 +85,7 @@ public final class UsageViewModel: ObservableObject {
     }
     @Published public var primaryQuotaSelection: PrimaryQuotaSelection {
         didSet {
-            UserDefaults.standard.set(primaryQuotaSelection.storageValue, forKey: "primaryQuotaSelection_v1")
+            UserDefaults.standard.set(primaryQuotaSelection.storageValue, forKey: "primaryQuotaSelection_v2")
         }
     }
     @Published public var toggleVisibilityHotkey: GlobalHotkeyPreset {
@@ -123,6 +123,57 @@ public final class UsageViewModel: ObservableObject {
         }
     }
     @Published public var burnRateInsights: [BucketBurnRateInsight] = []
+    @Published public var widthPreset: HUDWidthPreset {
+        didSet {
+            UserDefaults.standard.set(widthPreset.rawValue, forKey: "hudWidthPreset_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    @Published public var density: HUDDensity {
+        didSet {
+            UserDefaults.standard.set(density.rawValue, forKey: "hudDensity_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    /// Which window the automatic menu bar modes read: lowest of all, 5h only or weekly only.
+    @Published public var menuBarWindow: MenuBarWindowPreference {
+        didSet {
+            UserDefaults.standard.set(menuBarWindow.rawValue, forKey: "menuBarWindow_v1")
+        }
+    }
+
+    @Published public var showHeroSummary: Bool {
+        didSet {
+            UserDefaults.standard.set(showHeroSummary, forKey: "hudShowHero_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    /// Order of top-level sections in the HUD / popover: `accountsSectionId` plus provider raw values.
+    @Published public var sectionOrder: [String] {
+        didSet {
+            UserDefaults.standard.set(sectionOrder, forKey: "sectionOrder_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    /// User order of quota groups (by group id). Groups not listed keep their data order, after listed ones.
+    @Published public var groupOrder: [String] {
+        didSet {
+            UserDefaults.standard.set(groupOrder, forKey: "groupOrder_v1")
+            onWindowConfigChanged?()
+        }
+    }
+    /// Drag-to-reorder edit mode for the HUD and popover (not persisted).
+    @Published public var isArrangingLayout: Bool = false {
+        didSet {
+            guard oldValue != isArrangingLayout else { return }
+            if isArrangingLayout {
+                // Arrange the full list: no provider filter, no collapsed pill.
+                if activeProviderFilter != "all" { activeProviderFilter = "all" }
+                if isCompactMode { isCompactMode = false }
+            }
+            onWindowConfigChanged?()
+        }
+    }
 
     public var resolvedTheme: ResolvedHUDTheme {
         selectedTheme.resolved(isSystemDark: isSystemDarkAppearance)
@@ -286,15 +337,6 @@ public final class UsageViewModel: ObservableObject {
         return AggregatedAccountsUsage.compute(from: savedAccounts, now: now)
     }
 
-    public func estimatedAggregateCardHeight(includeSpacing: Bool) -> CGFloat {
-        guard shouldShowAggregatedAccountsCard else { return 0 }
-        let count = savedAccounts.count
-        let expandedExtra: CGFloat = isAccountPoolExpanded
-            ? (18 + CGFloat(count) * 52 + CGFloat(max(count - 1, 0)) * 6)
-            : 0
-        return 104 + expandedExtra + (includeSpacing ? 9 : 0)
-    }
-
     public var isUpdateBannerVisible: Bool {
         !isUpdateBannerDismissed && updateState.isBannerRelevant
     }
@@ -359,12 +401,130 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
+    public static let accountsSectionId = "accounts"
+
+    /// Provider order derived from `sectionOrder`. Setting it keeps the Accounts section where it is.
+    public var providerOrder: [QuotaProviderID] {
+        get { sectionOrder.compactMap(QuotaProviderID.init(rawValue:)) }
+        set {
+            let providers = Self.normalizedProviderOrder(newValue).map(\.rawValue)
+            sectionOrder = Self.reorder(full: sectionOrder, visibleNewOrder: providers)
+        }
+    }
+
+    /// All providers in the user's preferred order.
+    public var orderedAllProviders: [QuotaProviderID] {
+        Self.normalizedProviderOrder(providerOrder)
+    }
+
+    public static func normalizedSectionOrder(_ order: [String]) -> [String] {
+        let valid = [accountsSectionId] + QuotaProviderID.allCases.map(\.rawValue)
+        var seen = Set<String>()
+        var result = order.filter { valid.contains($0) && seen.insert($0).inserted }
+        result.append(contentsOf: valid.filter { !seen.contains($0) })
+        return result
+    }
+
+    /// Writes `visibleNewOrder` back into the slots its items occupy in `full`, leaving every other
+    /// entry where it was. Items missing from `full` are appended first.
+    public static func reorder(full: [String], visibleNewOrder: [String]) -> [String] {
+        var result = full + visibleNewOrder.filter { !full.contains($0) }
+        let visibleSet = Set(visibleNewOrder)
+        var next = visibleNewOrder.makeIterator()
+        for index in result.indices where visibleSet.contains(result[index]) {
+            if let item = next.next() { result[index] = item }
+        }
+        return result
+    }
+
+    /// Applies a new on-screen order of sections (from drag & drop).
+    public func applySectionOrder(_ visibleNewOrder: [String]) {
+        sectionOrder = Self.normalizedSectionOrder(Self.reorder(full: sectionOrder, visibleNewOrder: visibleNewOrder))
+    }
+
+    /// Applies a new on-screen order of groups within one section (from drag & drop).
+    public func applyGroupOrder(_ visibleNewOrder: [String]) {
+        groupOrder = Self.reorder(full: groupOrder, visibleNewOrder: visibleNewOrder)
+    }
+
+    /// Groups sorted by the user's `groupOrder`; unknown groups keep their data order after known ones.
+    public func orderedGroups(_ groups: [QuotaGroup]) -> [QuotaGroup] {
+        Self.ordered(groups, by: groupOrder)
+    }
+
+    public static func ordered(_ groups: [QuotaGroup], by groupOrder: [String]) -> [QuotaGroup] {
+        let rank = Dictionary(groupOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return groups.enumerated().sorted { lhs, rhs in
+            let l = rank[lhs.element.id] ?? Int.max
+            let r = rank[rhs.element.id] ?? Int.max
+            return l != r ? l < r : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    /// Compact Pill items in section order, then group order (window order inside a group is fixed).
+    public func orderedRingItems() -> [QuotaRingItem] {
+        let items = snapshot.iosRingItems(relativeTo: snapshot.timestamp).filter { isRingItemVisible($0) }
+        let sectionRank = Dictionary(sectionOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let groupRank = Dictionary(orderedGroups(snapshot.quotaGroups).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return items.enumerated().sorted { lhs, rhs in
+            let ls = sectionRank[lhs.element.providerId] ?? Int.max
+            let rs = sectionRank[rhs.element.providerId] ?? Int.max
+            if ls != rs { return ls < rs }
+            let lg = groupRank[lhs.element.groupId] ?? Int.max
+            let rg = groupRank[rhs.element.groupId] ?? Int.max
+            if lg != rg { return lg < rg }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    /// Items shown in the macOS menu bar.
+    public var menuBarQuotas: [ResolvedPrimaryQuota] {
+        if case .lowestPerProvider = primaryQuotaSelection {
+            return PrimaryQuotaResolver.resolvePerProvider(
+                groups: snapshot.quotaGroups,
+                enabledProviders: enabledProviders,
+                providerOrder: orderedAllProviders,
+                hiddenGroupIds: hiddenGroupIds,
+                window: menuBarWindow
+            )
+        }
+        if case .autoLowest = primaryQuotaSelection, menuBarWindow != .lowest {
+            // Restrict per provider so one without that window still competes with all its buckets.
+            let byProvider = Dictionary(grouping: snapshot.quotaGroups, by: \.providerId)
+            let restricted = byProvider.values.flatMap { PrimaryQuotaResolver.restrict($0, to: menuBarWindow) }
+            let ordered = snapshot.quotaGroups.compactMap { g in restricted.first { $0.id == g.id && $0.providerId == g.providerId } }
+            return PrimaryQuotaResolver.resolve(
+                groups: ordered,
+                selection: .autoLowest,
+                enabledProviders: enabledProviders,
+                hiddenGroupIds: hiddenGroupIds
+            ).map { [$0] } ?? []
+        }
+        return resolvedPrimaryQuota.map { [$0] } ?? []
+    }
+
     public var orderedEnabledProviders: [QuotaProviderID] {
-        QuotaProviderID.allCases.filter { enabledProviders.contains($0) }
+        orderedAllProviders.filter { enabledProviders.contains($0) }
+    }
+
+    public func moveProviders(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var order = orderedAllProviders
+        let moving = source.sorted().map { order[$0] }
+        for index in source.sorted(by: >) { order.remove(at: index) }
+        let adjusted = destination - source.filter { $0 < destination }.count
+        order.insert(contentsOf: moving, at: min(max(adjusted, 0), order.count))
+        providerOrder = order
+    }
+
+    public static func normalizedProviderOrder(_ order: [QuotaProviderID]) -> [QuotaProviderID] {
+        var seen = Set<QuotaProviderID>()
+        var result = order.filter { seen.insert($0).inserted }
+        result.append(contentsOf: QuotaProviderID.allCases.filter { !seen.contains($0) })
+        return result
     }
 
     public var visibleQuotaGroups: [QuotaGroup] {
-        snapshot.quotaGroups.filter { group in
+        orderedGroups(snapshot.quotaGroups).filter { group in
             guard !hiddenGroupIds.contains(group.id) else { return false }
             guard let pid = QuotaProviderID(rawValue: group.providerId),
                   enabledProviders.contains(pid) else { return false }
@@ -551,8 +711,9 @@ public final class UsageViewModel: ObservableObject {
         self.windowOpacity = savedOpacity > 0.2 ? savedOpacity : 0.96
         let savedInterval = UserDefaults.standard.integer(forKey: "refreshIntervalSeconds")
         self.refreshIntervalSeconds = RefreshIntervalPreset.sanitized(savedInterval)
-        self.primaryQuotaSelection = PrimaryQuotaSelection(
-            storageValue: UserDefaults.standard.string(forKey: "primaryQuotaSelection_v1")
+        self.primaryQuotaSelection = PrimaryQuotaSelection.migrated(
+            v2: UserDefaults.standard.string(forKey: "primaryQuotaSelection_v2"),
+            v1: UserDefaults.standard.string(forKey: "primaryQuotaSelection_v1")
         )
         self.toggleVisibilityHotkey = GlobalHotkeyPreset.sanitized(
             UserDefaults.standard.string(forKey: GlobalHotkeyAction.toggleVisibility.userDefaultsKey),
@@ -564,6 +725,18 @@ public final class UsageViewModel: ObservableObject {
         )
         self.isAnalyticsDrawerOpen = UserDefaults.standard.bool(forKey: "isAnalyticsDrawerOpen_v1")
         self.selectedTheme = HUDTheme.sanitized(UserDefaults.standard.string(forKey: "hudTheme_v1"))
+        self.widthPreset = HUDWidthPreset.sanitized(UserDefaults.standard.string(forKey: "hudWidthPreset_v1"))
+        self.density = HUDDensity.sanitized(UserDefaults.standard.string(forKey: "hudDensity_v1"))
+        self.showHeroSummary = (UserDefaults.standard.object(forKey: "hudShowHero_v1") as? Bool) ?? false
+        self.menuBarWindow = MenuBarWindowPreference.sanitized(UserDefaults.standard.string(forKey: "menuBarWindow_v1"))
+        if let savedSections = UserDefaults.standard.stringArray(forKey: "sectionOrder_v1") {
+            self.sectionOrder = Self.normalizedSectionOrder(savedSections)
+        } else {
+            // Migrate the earlier provider-only ordering; Accounts stays on top.
+            let legacy = (UserDefaults.standard.stringArray(forKey: "providerOrder_v1") ?? [])
+            self.sectionOrder = Self.normalizedSectionOrder([Self.accountsSectionId] + legacy)
+        }
+        self.groupOrder = UserDefaults.standard.stringArray(forKey: "groupOrder_v1") ?? []
         let savedHidden = UserDefaults.standard.stringArray(forKey: "hiddenGroupIds_v1") ?? []
         self.hiddenGroupIds = Set(savedHidden)
         let savedProvidersRaw = UserDefaults.standard.stringArray(forKey: "enabledProviders_v1") ?? [QuotaProviderID.antigravity.rawValue]
@@ -634,11 +807,17 @@ public final class UsageViewModel: ObservableObject {
         self.isDesktopPositionLocked = false
         self.windowOpacity = 0.96
         self.refreshIntervalSeconds = RefreshIntervalPreset.defaultSeconds
-        self.primaryQuotaSelection = .autoLowest
+        self.primaryQuotaSelection = .lowestPerProvider
         self.toggleVisibilityHotkey = .optionShiftO
         self.toggleCompactHotkey = .off
         self.isAnalyticsDrawerOpen = false
         self.selectedTheme = selectedTheme
+        self.widthPreset = .regular
+        self.density = .comfortable
+        self.showHeroSummary = true
+        self.menuBarWindow = .lowest
+        self.sectionOrder = Self.normalizedSectionOrder([])
+        self.groupOrder = []
         self.hiddenGroupIds = []
         self.enabledProviders = enabledProviders
         self.activeProviderFilter = activeProviderFilter

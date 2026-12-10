@@ -7,55 +7,53 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div id="widget-card" class="widget-card">
-    <header class="glass-header">
-      <div class="status-brand">
-        <svg class="orbithud-svg" viewBox="64 64 384 384" width="16" height="16">
-          <circle cx="256" cy="256" r="144" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="34" />
+  <div id="widget-card" class="widget-card" data-theme="obsidian" data-density="comfortable">
+    <header id="hud-header" class="hud-header">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="64 64 384 384" width="16" height="16" aria-hidden="true">
+          <circle cx="256" cy="256" r="144" fill="none" stroke="var(--logo-track)" stroke-width="34" />
           <circle cx="256" cy="256" r="144" fill="none" stroke="#3DDB94" stroke-width="34" stroke-linecap="round" stroke-dasharray="700 905" transform="rotate(-90 256 256)" />
           <circle cx="256" cy="256" r="96" fill="none" stroke="#38BDF8" stroke-width="26" stroke-linecap="round" stroke-dasharray="420 603" transform="rotate(-45 256 256)" />
-          <path d="M256 190 C262 232, 280 250, 322 256 C280 262, 262 280, 256 322 C250 280, 232 262, 190 256 C232 250, 250 232, 256 190 Z" fill="#FFFFFF" />
+          <path d="M256 190 C262 232, 280 250, 322 256 C280 262, 262 280, 256 322 C250 280, 232 262, 190 256 C232 250, 250 232, 256 190 Z" fill="var(--logo-core)" />
         </svg>
         <span class="brand-name">OrbitHUD</span>
-        <span id="status-dot" class="status-dot live"></span>
-        <span id="mode-badge" class="mode-badge">Float</span>
-        <button id="account-badge-btn" class="account-badge hidden" title="Active Antigravity account · Click to manage"></button>
+        <span id="freshness" class="freshness" title="Last update">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="freshness-text">—</span>
+        </span>
       </div>
-
-      <div class="hover-actions">
-        <button id="mode-btn" class="glass-pill-btn" aria-label="Toggle Float or Desktop mode">
-          <span id="mode-btn-text">Pin Desktop</span>
+      <div class="header-actions">
+        <button id="account-badge-btn" class="account-chip hidden" title="Active Antigravity account · Click to manage"></button>
+        <button id="refresh-btn" class="icon-btn" aria-label="Refresh usage" title="Refresh">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><polyline points="20 4 20 9 15 9"/></svg>
         </button>
-        <button id="analytics-btn" class="glass-icon-btn" aria-label="Toggle Burn Rate & 7-Day Analytics" title="Burn Rate & 7-Day Analytics">
-          ▤
-        </button>
-        <button id="layout-btn" class="glass-icon-btn" aria-label="Toggle Compact Pill View" title="Compact Glass Pill">
-          ⤡
-        </button>
-        <button id="refresh-btn" class="glass-icon-btn" aria-label="Refresh Usage" title="Refresh">
-          ↻
-        </button>
-        <button id="menu-btn" class="glass-icon-btn" aria-label="Settings Menu" title="Settings & Controls (or Right-Click anywhere)">
-          ⚙
-        </button>
-        <button id="quit-btn" class="glass-icon-btn quit-btn" aria-label="Quit OrbitHUD" title="Quit OrbitHUD">
-          ✕
+        <button id="menu-btn" class="icon-btn" aria-label="More options" title="More (or right-click anywhere)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>
         </button>
       </div>
     </header>
 
-    <nav id="provider-tabs" class="provider-tabs hidden" aria-label="Provider filter"></nav>
-
-    <div id="update-banner" class="update-banner hidden"></div>
-    <div id="smart-switch-banner" class="smart-switch-banner hidden"></div>
-
-    <main id="bento-container" class="bento-container">
-      <div class="bento-card empty-card">
-        <span>Connecting to Antigravity...</span>
+    <div id="arrange-bar" class="arrange-bar hidden">
+      <span class="arrange-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      </span>
+      <div class="arrange-text">
+        <span class="arrange-title">Arrange items</span>
+        <span class="arrange-sub">Drag sections and rows</span>
       </div>
+      <button id="arrange-done-btn" class="btn btn-primary">Done</button>
+    </div>
+
+    <div id="update-banner" class="banner-slot hidden"></div>
+    <div id="smart-switch-banner" class="banner-slot hidden"></div>
+
+    <nav id="provider-tabs" class="segmented hidden" aria-label="Provider filter"></nav>
+
+    <main id="bento-container" class="content">
+      <div class="state-view"><span class="spinner"></span><span>Connecting…</span></div>
     </main>
 
-    <section id="analytics-drawer" class="analytics-drawer hidden" aria-label="Burn Rate and 7-Day Token Analytics"></section>
+    <section id="analytics-drawer" class="analytics-drawer hidden" aria-label="Burn rate and 7-day token analytics"></section>
   </div>
 
   <script src="renderer.js"></script>

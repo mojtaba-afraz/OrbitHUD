@@ -4,189 +4,97 @@ import AppKit
 import AntigravityUsageCore
 #endif
 
-/// Compact, dismissible glassmorphic update banner rendered in both the Floating/Desktop widget
-/// and the Menu Bar popover when a macOS release update is available, downloading, or failed.
+/// Compact update notice shown in the HUD and the menu bar popover while an update is
+/// available, downloading, verifying, installing, or failed.
 struct UpdateBannerView: View {
     @ObservedObject var viewModel: UsageViewModel
 
-    private var palette: ThemePalette {
-        ThemePalette.forTheme(viewModel.resolvedTheme)
-    }
-
-    private var accentEmerald: Color { palette.semanticHealthy }
-    private var accentCyan: Color { palette.accentCyan }
-    private var accentAmber: Color { palette.semanticWarning }
+    private var palette: ThemePalette { ThemePalette.forTheme(viewModel.resolvedTheme) }
 
     var body: some View {
         if viewModel.isUpdateBannerVisible {
             content
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        accentColor.opacity(0.16),
-                                        palette.cardFill
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(accentColor.opacity(0.38), lineWidth: 0.8)
-                    }
-                )
         }
     }
 
-    private var accentColor: Color {
-        if case .error = viewModel.updateState {
-            return accentAmber
-        }
-        return accentEmerald
+    private func icon(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(color)
     }
 
     @ViewBuilder
     private var content: some View {
         switch viewModel.updateState {
         case .available(let info):
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(accentEmerald)
-                    .frame(width: 6, height: 6)
-
-                Text("Update v\(info.latestVersion) available")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundColor(palette.primaryText)
-                    .lineLimit(1)
-
-                Spacer()
-
-                Button {
-                    Task { await viewModel.installAvailableUpdate() }
-                } label: {
-                    Text("Update")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [accentEmerald, accentCyan],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                        )
+            DSBanner(
+                title: "OrbitHUD \(info.latestVersion) is available",
+                message: "You're on \(viewModel.currentAppVersion)",
+                tint: palette.semanticHealthy,
+                palette: palette,
+                onDismiss: { viewModel.dismissUpdateBanner() },
+                leading: { icon("arrow.down.circle.fill", palette.semanticHealthy) },
+                actions: {
+                    Button("Update") { Task { await viewModel.installAvailableUpdate() } }
+                        .dsButton(.primary, palette: palette)
                 }
-                .buttonStyle(.plain)
-
-                dismissButton
-            }
+            )
 
         case .downloading(let version, let progress):
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("Downloading v\(version)...")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(palette.primaryText)
-                        .lineLimit(1)
-                    Spacer()
-                    Text("\(min(max(progress, 0), 100))%")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(accentEmerald)
-                }
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(palette.trackFill)
-                            .frame(height: 4)
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [accentEmerald, accentCyan],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(
-                                width: max(geo.size.width * CGFloat(min(max(progress, 0), 100)) / 100.0, 4),
-                                height: 4
-                            )
+            let clamped = min(max(progress, 0), 100)
+            DSBanner(
+                title: "Downloading \(version)…",
+                tint: palette.accentCyan,
+                palette: palette,
+                leading: { icon("arrow.down.circle", palette.accentCyan) },
+                actions: {
+                    HStack(spacing: DS.Space.s) {
+                        DSMeter(fraction: Double(clamped) / 100, height: 4, palette: palette, color: palette.accentCyan)
+                            .frame(width: 70)
+                        Text("\(clamped)%")
+                            .font(DS.Font.number(11, weight: .semibold))
+                            .foregroundColor(palette.secondaryText)
+                            .frame(width: 34, alignment: .trailing)
                     }
                 }
-                .frame(height: 4)
-            }
+            )
 
         case .verifying(let version):
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text("Verifying SHA256 for v\(version)...")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundColor(palette.primaryText)
-                    .lineLimit(1)
-                Spacer()
-            }
+            DSBanner(
+                title: "Verifying \(version)…",
+                message: "Checking SHA256 signature",
+                tint: palette.accentCyan,
+                palette: palette,
+                leading: { ProgressView().controlSize(.small) }
+            )
 
         case .installing(let version):
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text("Installing v\(version) & relaunching...")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundColor(palette.primaryText)
-                    .lineLimit(1)
-                Spacer()
-            }
+            DSBanner(
+                title: "Installing \(version)…",
+                message: "OrbitHUD will relaunch automatically",
+                tint: palette.accentCyan,
+                palette: palette,
+                leading: { ProgressView().controlSize(.small) }
+            )
 
         case .error(let message, let releaseURL):
-            HStack(spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(accentAmber)
-
-                Text(message)
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundColor(palette.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer()
-
-                if let releaseURL {
-                    Button("Release") {
-                        NSWorkspace.shared.open(releaseURL)
+            DSBanner(
+                title: "Update failed",
+                message: message,
+                tint: palette.semanticWarning,
+                palette: palette,
+                onDismiss: { viewModel.dismissUpdateBanner() },
+                leading: { icon("exclamationmark.triangle.fill", palette.semanticWarning) },
+                actions: {
+                    if let releaseURL {
+                        Button("Open Release") { NSWorkspace.shared.open(releaseURL) }
+                            .dsButton(.secondary, palette: palette)
                     }
-                    .buttonStyle(.link)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
                 }
-
-                dismissButton
-            }
+            )
 
         case .idle, .checking, .upToDate:
             EmptyView()
         }
-    }
-
-    private var dismissButton: some View {
-        Button {
-            viewModel.dismissUpdateBanner()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundColor(palette.secondaryText)
-                .frame(width: 18, height: 18)
-                .background(Circle().fill(palette.controlFill))
-        }
-        .buttonStyle(.plain)
-        .help("Dismiss")
     }
 }

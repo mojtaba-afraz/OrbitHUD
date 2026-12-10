@@ -124,7 +124,7 @@ final class WidgetWindowManager {
         autosaveName: String,
         defaultOriginOffset: CGPoint
     ) -> WidgetPanel {
-        let initialSize = UsageWidgetLayout.targetSize(for: viewModel)
+        let initialSize = CGSize(width: UsageWidgetLayout.width(for: viewModel), height: 120)
         let screenRect = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = CGPoint(
             x: screenRect.maxX - initialSize.width - defaultOriginOffset.x,
@@ -145,15 +145,32 @@ final class WidgetWindowManager {
         panel.isReleasedWhenClosed = false
         panel.setFrameAutosaveName(autosaveName)
 
+        let maxHeight = Self.maxContentHeight(for: panel)
         let rootView = UsageWidgetView(
             viewModel: viewModel,
-            windowRole: role
+            windowRole: role,
+            maxHeight: maxHeight,
+            onSizeChange: { [weak panel] size in
+                // Defer out of the SwiftUI update pass to avoid AppKit layout recursion.
+                DispatchQueue.main.async {
+                    guard let panel else { return }
+                    Self.resizePanel(panel, to: size)
+                }
+            }
         )
         let hostingView = FirstMouseHostingView(rootView: rootView)
-        hostingView.sizingOptions = [.intrinsicContentSize]
+        hostingView.sizingOptions = []
+        hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
 
         return panel
+    }
+
+    /// Never taller than ~75% of the screen the panel lives on; content scrolls beyond that.
+    private static func maxContentHeight(for panel: NSWindow) -> CGFloat {
+        let screen = panel.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame.height ?? 900
+        return max(min(visible * 0.75, 760), 280)
     }
 
     func applyOpacity(_ opacity: Double) {
@@ -162,7 +179,6 @@ final class WidgetWindowManager {
     }
 
     func applyConfiguration() {
-        let targetSize = UsageWidgetLayout.targetSize(for: viewModel)
         let allowVisibleHUD = !viewModel.isHudHiddenByHotkey
         let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
         let windowAppearance = NSAppearance(named: palette.nsAppearanceName)
@@ -178,8 +194,7 @@ final class WidgetWindowManager {
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             panel.alphaValue = viewModel.windowOpacity
             panel.appearance = windowAppearance
-            panel.isDraggingEnabled = !viewModel.isDesktopPositionLocked
-            resizePanelIfNeeded(panel, to: targetSize)
+            panel.isDraggingEnabled = !viewModel.isDesktopPositionLocked && !viewModel.isArrangingLayout
 
             if allowVisibleHUD {
                 panel.orderFrontRegardless()
@@ -197,8 +212,8 @@ final class WidgetWindowManager {
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.alphaValue = viewModel.windowOpacity
             panel.appearance = windowAppearance
-            panel.isDraggingEnabled = true
-            resizePanelIfNeeded(panel, to: targetSize)
+            // Window dragging would swallow row drags while arranging items.
+            panel.isDraggingEnabled = !viewModel.isArrangingLayout
 
             if allowVisibleHUD {
                 panel.orderFrontRegardless()
@@ -210,17 +225,27 @@ final class WidgetWindowManager {
         }
     }
 
-    private func resizePanelIfNeeded(_ panel: NSPanel, to newSize: CGSize) {
+    /// Resizes to the measured SwiftUI size, keeping the top-right corner anchored and the
+    /// panel fully on its screen.
+    private static func resizePanel(_ panel: NSPanel, to rawSize: CGSize) {
+        let newSize = CGSize(width: ceil(rawSize.width), height: ceil(rawSize.height))
+        guard newSize.width > 1, newSize.height > 1 else { return }
         var frame = panel.frame
-        guard abs(frame.width - newSize.width) > 1 || abs(frame.height - newSize.height) > 1 else {
+        guard abs(frame.width - newSize.width) > 0.5 || abs(frame.height - newSize.height) > 0.5 else {
             return
         }
-        // Keep top-right corner anchored
         let maxX = frame.maxX
         let maxY = frame.maxY
         frame.size = newSize
         frame.origin.x = maxX - newSize.width
         frame.origin.y = maxY - newSize.height
-        panel.setFrame(frame, display: true, animate: true)
+
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
+            frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
+        }
+        // Instant resize: SwiftUI already animates the content, an AppKit frame animation on top
+        // of that is what made the widget visibly "jump".
+        panel.setFrame(frame, display: true, animate: false)
     }
 }

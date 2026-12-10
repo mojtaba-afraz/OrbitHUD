@@ -32,6 +32,14 @@ const { resolveWindowPosition } = require("./windowBounds");
 const { QuotaAlertEvaluator, THRESHOLD_PRESETS } = require("./quotaAlerts");
 const {
   AUTO_LOWEST_SELECTION,
+  LOWEST_PER_PROVIDER_SELECTION,
+  DEFAULT_PRIMARY_SELECTION,
+  PRIMARY_SELECTION_VERSION,
+  MENU_BAR_WINDOWS,
+  DEFAULT_MENU_BAR_WINDOW,
+  migratePrimaryQuotaSelection,
+  sanitizeMenuBarWindow,
+  resolveTrayQuotas,
   REFRESH_INTERVAL_PRESETS,
   DEFAULT_REFRESH_INTERVAL_SECONDS,
   sanitizeRefreshIntervalSeconds,
@@ -47,6 +55,19 @@ const {
   registerGlobalHotkeys,
 } = require("./hotkeys");
 const { QuotaBurnRateTracker } = require("./burnRate");
+const {
+  normalizeSectionOrder,
+  providerOrderFromSections,
+  reorderVisible,
+  orderGroups,
+  orderRingItems,
+} = require("./layoutOrder");
+const {
+  badgeText,
+  renderBadgeBitmap,
+  trayTooltip,
+  trayTitleStrip,
+} = require("./trayIcons");
 const { TranscriptUsageAggregator } = require("./tokenAnalytics");
 const {
   saveProviderSecret,
@@ -82,7 +103,9 @@ let widgetWindow = null;
 let credentialsWindow = null;
 let settingsWindow = null;
 let settingsRequestedTab = "general";
-let tray = null;
+let tray = null; // primary (logo / single metric) tray icon
+const providerTrays = new Map(); // providerId -> Tray, Windows/Linux per-provider badges
+let isArrangingLayout = false; // not persisted: drag-to-reorder mode in the widget
 let refreshTimer = null;
 let activeRefreshIntervalMs = 0;
 let updateCheckTimer = null;
@@ -128,7 +151,14 @@ const DEFAULT_STATE = {
   activeProviderFilter: "all",
   hiddenGroupIds: [],
   refreshIntervalSeconds: DEFAULT_REFRESH_INTERVAL_SECONDS,
-  primaryQuotaSelection: AUTO_LOWEST_SELECTION,
+  primaryQuotaSelection: DEFAULT_PRIMARY_SELECTION,
+  primaryQuotaSelectionVersion: PRIMARY_SELECTION_VERSION,
+  menuBarWindow: DEFAULT_MENU_BAR_WINDOW,
+  sectionOrder: normalizeSectionOrder([]),
+  groupOrder: [],
+  hudWidthPreset: "regular", // "narrow" | "regular" | "wide"
+  hudDensity: "comfortable", // "compact" | "comfortable"
+  showHeroSummary: false,
   hotkeyToggleVisibility: DEFAULT_HOTKEYS.toggleVisibility,
   hotkeyToggleCompact: DEFAULT_HOTKEYS.toggleCompactLayout,
   analyticsDrawerOpen: false,
@@ -435,9 +465,19 @@ function loadState() {
     merged.refreshIntervalSeconds = sanitizeRefreshIntervalSeconds(
       merged.refreshIntervalSeconds
     );
-    merged.primaryQuotaSelection = sanitizePrimaryQuotaSelection(
-      merged.primaryQuotaSelection
+    merged.primaryQuotaSelection = migratePrimaryQuotaSelection(
+      merged.primaryQuotaSelection,
+      merged.primaryQuotaSelectionVersion
     );
+    merged.primaryQuotaSelectionVersion = PRIMARY_SELECTION_VERSION;
+    merged.menuBarWindow = sanitizeMenuBarWindow(merged.menuBarWindow);
+    merged.sectionOrder = normalizeSectionOrder(merged.sectionOrder);
+    merged.groupOrder = Array.isArray(merged.groupOrder)
+      ? merged.groupOrder.filter((id) => typeof id === "string")
+      : [];
+    merged.hudWidthPreset = sanitizeWidthPreset(merged.hudWidthPreset);
+    merged.hudDensity = sanitizeDensity(merged.hudDensity);
+    merged.showHeroSummary = Boolean(merged.showHeroSummary);
     merged.hotkeyToggleVisibility = sanitizeHotkeyPreset(
       "toggleVisibility",
       merged.hotkeyToggleVisibility
@@ -468,6 +508,77 @@ function loadState() {
   }
 }
 
+const HUD_WIDTHS = { narrow: 320, regular: 360, wide: 420 };
+
+function sanitizeWidthPreset(value) {
+  return Object.prototype.hasOwnProperty.call(HUD_WIDTHS, value) ? value : "regular";
+}
+
+function sanitizeDensity(value) {
+  return value === "compact" ? "compact" : "comfortable";
+}
+
+function currentProviderOrder() {
+  return providerOrderFromSections(state.sectionOrder);
+}
+
+/** Last quota data with groups and pill items in the user's display order. */
+function orderedQuotaData() {
+  const data = state.lastQuotaData;
+  if (!data) return data;
+  const groups = orderGroups(data.groups || [], state.sectionOrder, state.groupOrder);
+  return {
+    ...data,
+    groups,
+    ringItems: orderRingItems(data.ringItems || [], data.groups || [], state.sectionOrder, state.groupOrder),
+  };
+}
+
+function currentTrayQuotas() {
+  return resolveTrayQuotas({
+    groups: state.lastQuotaData?.groups || [],
+    selection: state.primaryQuotaSelection,
+    enabledProviders: state.enabledProviders,
+    providerOrder: currentProviderOrder(),
+    hiddenGroupIds: state.hiddenGroupIds,
+    menuBarWindow: state.menuBarWindow,
+  });
+}
+
+function applySectionOrder(visibleNewOrder) {
+  if (!Array.isArray(visibleNewOrder)) return;
+  state.sectionOrder = normalizeSectionOrder(reorderVisible(state.sectionOrder, visibleNewOrder));
+  saveState();
+  sendStateToRenderer();
+  updateTrayMenu();
+}
+
+function applyGroupOrder(visibleNewOrder) {
+  if (!Array.isArray(visibleNewOrder)) return;
+  const known = orderGroups(state.lastQuotaData?.groups || [], state.sectionOrder, state.groupOrder).map((g) => g.id);
+  const base = [...state.groupOrder, ...known.filter((id) => !state.groupOrder.includes(id))];
+  state.groupOrder = reorderVisible(base, visibleNewOrder.filter((id) => typeof id === "string"));
+  saveState();
+  sendStateToRenderer();
+  updateTrayMenu();
+}
+
+function setArrangingLayout(on) {
+  isArrangingLayout = Boolean(on);
+  if (isArrangingLayout) {
+    // Reordering is about the whole list: show everything, in the full layout.
+    if (state.activeProviderFilter !== "all") state.activeProviderFilter = "all";
+    if (state.compact) state.compact = false;
+    measuredBentoHeight = null;
+    saveState();
+  }
+  if (widgetWindow && !widgetWindow.isDestroyed()) {
+    widgetWindow.setMovable(!isArrangingLayout && !state.locked);
+  }
+  applyWindowMode();
+  sendStateToRenderer();
+}
+
 function getVisibleGroups() {
   const groups = state.lastQuotaData?.groups || [];
   const hidden = new Set(state.hiddenGroupIds || []);
@@ -482,7 +593,7 @@ function getVisibleGroups() {
 }
 
 function getVisibleRingItems() {
-  const items = state.lastQuotaData?.ringItems || [];
+  const items = orderedQuotaData()?.ringItems || [];
   const hidden = new Set(state.hiddenGroupIds || []);
   const filter = state.activeProviderFilter || "all";
   return items.filter((it) => {
@@ -620,7 +731,7 @@ function getTargetDimensions() {
       ? measuredBentoHeight
       : computeEstimatedBentoHeight();
   return {
-    width: 356 + WINDOW_SHADOW_PAD * 2,
+    width: HUD_WIDTHS[sanitizeWidthPreset(state.hudWidthPreset)] + WINDOW_SHADOW_PAD * 2,
     height: cardHeight + WINDOW_SHADOW_PAD * 2,
   };
 }
@@ -800,7 +911,7 @@ function applyWindowMode() {
   }
 
   widgetWindow.setOpacity(state.opacity);
-  widgetWindow.setMovable(!state.locked);
+  widgetWindow.setMovable(!state.locked && !isArrangingLayout);
   widgetWindow.setSkipTaskbar(true);
 
   if (state.mode === "floating") {
@@ -828,7 +939,8 @@ function buildSettingsSnapshot(requestedTab = null) {
     locked: Boolean(state.locked),
     opacity: state.opacity ?? 0.96,
     enabledProviders: state.enabledProviders || ["antigravity"],
-    providerOrder: PROVIDER_ORDER,
+    providerOrder: currentProviderOrder(),
+    sectionOrder: state.sectionOrder,
     providerMeta: PROVIDER_META,
     providerStatuses: state.lastQuotaData?.providerStatuses || {},
     secretStatus: listConfiguredSecretStatus([
@@ -841,6 +953,11 @@ function buildSettingsSnapshot(requestedTab = null) {
     hiddenGroupIds: state.hiddenGroupIds || [],
     primaryQuotaSelection: state.primaryQuotaSelection,
     primaryQuotaOptions: listPrimaryQuotaOptions(groups, state.enabledProviders),
+    menuBarWindow: state.menuBarWindow,
+    menuBarWindows: MENU_BAR_WINDOWS,
+    hudWidthPreset: state.hudWidthPreset,
+    hudDensity: state.hudDensity,
+    showHeroSummary: Boolean(state.showHeroSummary),
     refreshIntervalSeconds: sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds),
     hotkeyToggleVisibility: state.hotkeyToggleVisibility,
     hotkeyToggleCompact: state.hotkeyToggleCompact,
@@ -885,15 +1002,21 @@ function sendStateToRenderer() {
       compact: state.compact,
       locked: state.locked,
       opacity: state.opacity,
-      enabledProviders: state.enabledProviders,
+      enabledProviders: currentProviderOrder().filter((id) => state.enabledProviders.includes(id)),
       activeProviderFilter: state.activeProviderFilter,
       providerMeta: PROVIDER_META,
+      sectionOrder: state.sectionOrder,
+      groupOrder: state.groupOrder,
+      hudWidthPreset: state.hudWidthPreset,
+      hudDensity: state.hudDensity,
+      showHeroSummary: Boolean(state.showHeroSummary),
+      isArranging: isArrangingLayout,
       hiddenGroupIds: state.hiddenGroupIds,
       analyticsDrawerOpen: Boolean(state.analyticsDrawerOpen),
       theme: state.theme,
       resolvedTheme: resolveTheme(state.theme, nativeTheme.shouldUseDarkColors),
       analytics: latestAnalytics,
-      quotaData: state.lastQuotaData,
+      quotaData: orderedQuotaData(),
       accountSwitcher: {
         enabled: Boolean(state.accountSwitcherEnabled),
         activeAccount: state.accountSwitcherEnabled
@@ -1469,27 +1592,47 @@ function buildControlMenuTemplate() {
     state.hiddenGroupIds
   );
   const primaryOptions = listPrimaryQuotaOptions(allGroups, state.enabledProviders);
+  const setSelection = (value) => {
+    state.primaryQuotaSelection = value;
+    saveState();
+    updateTrayMenu();
+    sendStateToSettings();
+  };
   const primaryMetricSubmenu = [
     {
-      label: "Auto (Lowest)",
+      label: "Lowest per Provider",
+      type: "radio",
+      checked: state.primaryQuotaSelection === LOWEST_PER_PROVIDER_SELECTION,
+      click: () => setSelection(LOWEST_PER_PROVIDER_SELECTION),
+    },
+    {
+      label: "Lowest Overall",
       type: "radio",
       checked: state.primaryQuotaSelection === AUTO_LOWEST_SELECTION,
-      click: () => {
-        state.primaryQuotaSelection = AUTO_LOWEST_SELECTION;
-        saveState();
-        updateTrayMenu();
-      },
+      click: () => setSelection(AUTO_LOWEST_SELECTION),
     },
+    ...(state.primaryQuotaSelection.startsWith("pinned:")
+      ? []
+      : [
+          { type: "separator" },
+          ...MENU_BAR_WINDOWS.map((win) => ({
+            label: `Window: ${win === "lowest" ? "Lowest" : win === "5h" ? "5h" : "Weekly"}`,
+            type: "radio",
+            checked: state.menuBarWindow === win,
+            click: () => {
+              state.menuBarWindow = win;
+              saveState();
+              updateTrayMenu();
+              sendStateToSettings();
+            },
+          })),
+        ]),
     ...(primaryOptions.length > 0 ? [{ type: "separator" }] : []),
     ...primaryOptions.map((opt) => ({
-      label: opt.label,
+      label: `Pin: ${opt.label}`,
       type: "radio",
       checked: state.primaryQuotaSelection === opt.id,
-      click: () => {
-        state.primaryQuotaSelection = opt.id;
-        saveState();
-        updateTrayMenu();
-      },
+      click: () => setSelection(opt.id),
     })),
   ];
 
@@ -1543,9 +1686,17 @@ function buildControlMenuTemplate() {
     },
   ];
 
-  const headerLabel = resolvedPrimary
-    ? `OrbitHUD · ${resolvedPrimary.shortTitle}: ${resolvedPrimary.percentage}%`
-    : "OrbitHUD — AI Usage HUD";
+  const trayItems = currentTrayQuotas();
+  const headerLabel =
+    trayItems.length > 0
+      ? `OrbitHUD · ${trayItems
+          .map((it) => `${PROVIDER_META[it.providerId]?.shortName || it.providerId} ${
+            it.isExhausted ? "used up" : `${it.percentage}%`
+          }`)
+          .join(" · ")}`
+      : resolvedPrimary
+      ? `OrbitHUD · ${resolvedPrimary.shortTitle}: ${resolvedPrimary.percentage}%`
+      : "OrbitHUD — AI Usage HUD";
 
   const isVisibleNow =
     widgetWindow && !widgetWindow.isDestroyed() ? widgetWindow.isVisible() : !isWindowHiddenByHotkey;
@@ -1609,7 +1760,7 @@ function buildControlMenuTemplate() {
       submenu: visibleModelsSubmenu,
     },
     {
-      label: "Tray Primary Metric",
+      label: "Tray Metric",
       submenu: primaryMetricSubmenu,
     },
     {
@@ -1655,6 +1806,41 @@ function buildControlMenuTemplate() {
         applyWindowMode();
         sendStateToRenderer();
       },
+    },
+    {
+      label: "Arrange Items...",
+      enabled: !isArrangingLayout,
+      click: () => setArrangingLayout(true),
+    },
+    {
+      label: "Widget Width",
+      submenu: Object.keys(HUD_WIDTHS).map((id) => ({
+        label: id[0].toUpperCase() + id.slice(1),
+        type: "radio",
+        checked: state.hudWidthPreset === id,
+        click: () => {
+          state.hudWidthPreset = id;
+          measuredBentoHeight = null;
+          saveState();
+          applyWindowMode();
+          sendStateToRenderer();
+        },
+      })),
+    },
+    {
+      label: "Density",
+      submenu: ["comfortable", "compact"].map((id) => ({
+        label: id === "compact" ? "Compact" : "Comfortable",
+        type: "radio",
+        checked: state.hudDensity === id,
+        click: () => {
+          state.hudDensity = id;
+          measuredBentoHeight = null;
+          saveState();
+          applyWindowMode();
+          sendStateToRenderer();
+        },
+      })),
     },
     {
       label: "Burn Rate & 7-Day Analytics Drawer",
@@ -1793,47 +1979,117 @@ function buildControlMenuTemplate() {
   ];
 }
 
+// Windows/Linux trays cannot show text next to the icon, so in "per provider" mode each
+// provider gets its own tray icon with the number drawn on it. macOS keeps one icon and
+// shows the numbers as the tray title. ORBITHUD_TRAY_STYLE=badges forces the badge path
+// (useful for checking it on a Mac).
+function usesBadgeTrays() {
+  if (process.env.ORBITHUD_TRAY_STYLE === "badges") return true;
+  if (process.env.ORBITHUD_TRAY_STYLE === "title") return false;
+  return process.platform !== "darwin";
+}
+
+function showWidgetForProvider(providerId) {
+  if (!widgetWindow || widgetWindow.isDestroyed()) return;
+  if (providerId && state.enabledProviders.includes(providerId) && !isArrangingLayout) {
+    setProviderFilter(providerId);
+  }
+  widgetWindow.show();
+  widgetWindow.focus();
+}
+
+function makeBadgeImage(item) {
+  const accent = PROVIDER_META[item.providerId]?.accentColor || "#3DDB94";
+  const text = badgeText(item);
+  const image = nativeImage.createEmpty();
+  for (const scale of [1, 2]) {
+    const bmp = renderBadgeBitmap({ text, accentHex: accent, exhausted: item.isExhausted, size: 16 * scale });
+    image.addRepresentation({ scaleFactor: scale, width: bmp.width, height: bmp.height, buffer: bmp.buffer });
+  }
+  return image;
+}
+
 function createTrayIcon() {
   try {
     const img = getAppIconImage();
     if (img.isEmpty()) return;
     tray = new Tray(img.resize({ width: 16, height: 16 }));
     tray.setToolTip("OrbitHUD — AI Usage & Quota HUD");
-    tray.on("click", () => {
-      if (widgetWindow && !widgetWindow.isDestroyed()) {
-        widgetWindow.show();
-        widgetWindow.focus();
-      }
-    });
+    tray.on("click", () => showWidgetForProvider(null));
     updateTrayMenu();
   } catch {
     // ignore tray failure on headless environments
   }
 }
 
-function updateTrayMenu() {
-  if (!tray || tray.isDestroyed()) return;
-  const resolvedPrimary = resolvePrimaryQuota(
-    state.lastQuotaData?.groups || [],
-    state.primaryQuotaSelection,
-    state.enabledProviders,
-    state.hiddenGroupIds
-  );
-  if (resolvedPrimary) {
-    const modeTag = resolvedPrimary.isPinned ? "Pinned" : "Auto Lowest";
-    tray.setToolTip(
-      `OrbitHUD — ${resolvedPrimary.fullLabel}: ${resolvedPrimary.percentage}% (${modeTag})`
-    );
-    if (process.platform === "darwin" && typeof tray.setTitle === "function") {
-      tray.setTitle(`${resolvedPrimary.percentage}%`);
+function destroyProviderTrays(keep = new Set()) {
+  for (const [pid, t] of providerTrays) {
+    if (keep.has(pid)) continue;
+    try {
+      if (!t.isDestroyed()) t.destroy();
+    } catch {
+      // ignore
     }
-  } else {
-    tray.setToolTip("OrbitHUD — AI Usage & Quota HUD");
-    if (process.platform === "darwin" && typeof tray.setTitle === "function") {
-      tray.setTitle("");
+    providerTrays.delete(pid);
+  }
+}
+
+function updateTrayMenu() {
+  const items = currentTrayQuotas();
+  const menu = Menu.buildFromTemplate(buildControlMenuTemplate());
+  const nameOf = (pid) => PROVIDER_META[pid]?.name || pid;
+  const badgeMode = usesBadgeTrays() && items.length > 0;
+
+  if (badgeMode) {
+    // One badge per item, created/updated/removed in place so icons do not flicker.
+    const keep = new Set(items.map((it) => it.providerId));
+    destroyProviderTrays(keep);
+    if (tray && !tray.isDestroyed()) {
+      tray.destroy();
+      tray = null;
+    }
+    for (const item of items) {
+      let t = providerTrays.get(item.providerId);
+      if (!t || t.isDestroyed()) {
+        try {
+          t = new Tray(makeBadgeImage(item));
+        } catch {
+          continue;
+        }
+        const pid = item.providerId;
+        t.on("click", () => showWidgetForProvider(pid));
+        providerTrays.set(pid, t);
+      } else {
+        t.setImage(makeBadgeImage(item));
+      }
+      t.setToolTip(`OrbitHUD — ${trayTooltip(item, nameOf(item.providerId))}`);
+      t.setContextMenu(menu);
+    }
+    return;
+  }
+
+  // Single icon: the logo (Windows/Linux with no data) or the macOS title strip.
+  destroyProviderTrays();
+  if (!tray || tray.isDestroyed()) {
+    try {
+      const img = getAppIconImage();
+      if (img.isEmpty()) return;
+      tray = new Tray(img.resize({ width: 16, height: 16 }));
+      tray.on("click", () => showWidgetForProvider(null));
+    } catch {
+      return;
     }
   }
-  const menu = Menu.buildFromTemplate(buildControlMenuTemplate());
+  if (items.length > 0) {
+    tray.setToolTip(
+      ["OrbitHUD", ...items.map((it) => trayTooltip(it, nameOf(it.providerId)))].join("\n")
+    );
+  } else {
+    tray.setToolTip("OrbitHUD — AI Usage & Quota HUD");
+  }
+  if (process.platform === "darwin" && typeof tray.setTitle === "function") {
+    tray.setTitle(trayTitleStrip(items, (pid) => PROVIDER_META[pid]?.shortName || pid));
+  }
   tray.setContextMenu(menu);
 }
 
@@ -1874,10 +2130,23 @@ ipcMain.handle("widget:show-all-groups", () => {
   return state;
 });
 
+/** The card never grows past 75% of the work area (capped at 760); the list scrolls instead. */
+function maxCardHeight() {
+  try {
+    const display =
+      widgetWindow && !widgetWindow.isDestroyed()
+        ? screen.getDisplayMatching(widgetWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    return Math.max(240, Math.min(760, Math.floor(display.workAreaSize.height * 0.75)));
+  } catch {
+    return 680;
+  }
+}
+
 ipcMain.on("widget:sync-height", (_event, cardHeight) => {
   if (state.compact) return;
   if (typeof cardHeight !== "number" || !Number.isFinite(cardHeight)) return;
-  const clamped = Math.min(Math.max(Math.ceil(cardHeight), 84), 680);
+  const clamped = Math.min(Math.max(Math.ceil(cardHeight), 84), maxCardHeight());
   if (measuredBentoHeight === null || Math.abs(measuredBentoHeight - clamped) > 2) {
     measuredBentoHeight = clamped;
     applyWindowMode();
@@ -1899,10 +2168,65 @@ ipcMain.handle("widget:refresh", async () => {
   return state;
 });
 
-ipcMain.on("widget:show-menu", () => {
+ipcMain.on("widget:show-menu", (_event, context) => {
   if (!widgetWindow || widgetWindow.isDestroyed()) return;
-  const menu = Menu.buildFromTemplate(buildControlMenuTemplate());
+  const groupId = typeof context?.groupId === "string" ? context.groupId : null;
+  const group = groupId ? (state.lastQuotaData?.groups || []).find((g) => g.id === groupId) : null;
+  const rowItems = group
+    ? [
+        { label: group.displayName, enabled: false },
+        ...(group.buckets || []).map((b) => {
+          const id = `pinned:${group.id}::${b.id}`;
+          return {
+            label: `Pin ${b.windowLabel || b.window || b.displayName} to Tray`,
+            type: "radio",
+            checked: state.primaryQuotaSelection === id,
+            click: () => {
+              state.primaryQuotaSelection = id;
+              saveState();
+              updateTrayMenu();
+              sendStateToSettings();
+            },
+          };
+        }),
+        {
+          label: "Tray: Lowest per Provider",
+          type: "radio",
+          checked: state.primaryQuotaSelection === LOWEST_PER_PROVIDER_SELECTION,
+          click: () => {
+            state.primaryQuotaSelection = LOWEST_PER_PROVIDER_SELECTION;
+            saveState();
+            updateTrayMenu();
+            sendStateToSettings();
+          },
+        },
+        { type: "separator" },
+        {
+          label: `Show Only ${PROVIDER_META[group.providerId || "antigravity"]?.name || "Provider"}`,
+          click: () => setProviderFilter(group.providerId || "antigravity"),
+        },
+        { label: "Hide This Model", click: () => toggleGroupVisibility(group.id) },
+        { label: "Arrange Items...", click: () => setArrangingLayout(true) },
+        { type: "separator" },
+      ]
+    : [];
+  const menu = Menu.buildFromTemplate([...rowItems, ...buildControlMenuTemplate()]);
   menu.popup({ window: widgetWindow });
+});
+
+ipcMain.handle("widget:set-arranging", (_event, on) => {
+  setArrangingLayout(Boolean(on));
+  return isArrangingLayout;
+});
+
+ipcMain.handle("widget:apply-section-order", (_event, order) => {
+  applySectionOrder(order);
+  return state.sectionOrder;
+});
+
+ipcMain.handle("widget:apply-group-order", (_event, order) => {
+  applyGroupOrder(order);
+  return state.groupOrder;
 });
 
 ipcMain.on("widget:open-settings", (_event, tab) => {
@@ -1918,13 +2242,16 @@ function openSettingsWindow(initialTab = "general") {
     return;
   }
   settingsWindow = new BrowserWindow({
-    width: 620,
-    height: 540,
-    resizable: false,
+    width: 780,
+    height: 580,
+    minWidth: 720,
+    minHeight: 500,
+    resizable: true,
     minimizable: false,
     maximizable: false,
     title: "OrbitHUD Settings",
-    backgroundColor: "#11131b",
+    backgroundColor:
+      resolveTheme(state.theme, nativeTheme.shouldUseDarkColors) === "frost" ? "#f2f4f8" : "#16181d",
     icon: getAppIconImage(),
     webPreferences: {
       preload: path.join(__dirname, "settingsPreload.js"),
@@ -1976,6 +2303,30 @@ ipcMain.handle("settings:update", (_event, payload) => {
       break;
     case "primaryQuotaSelection":
       state.primaryQuotaSelection = sanitizePrimaryQuotaSelection(value);
+      break;
+    case "menuBarWindow":
+      state.menuBarWindow = sanitizeMenuBarWindow(value);
+      break;
+    case "hudWidthPreset":
+      state.hudWidthPreset = sanitizeWidthPreset(value);
+      measuredBentoHeight = null;
+      break;
+    case "hudDensity":
+      state.hudDensity = sanitizeDensity(value);
+      measuredBentoHeight = null;
+      break;
+    case "showHeroSummary":
+      state.showHeroSummary = Boolean(value);
+      measuredBentoHeight = null;
+      break;
+    case "providerOrder":
+      if (Array.isArray(value)) {
+        // Providers moved in Settings: keep the Accounts section where it was.
+        const providers = value.filter((id) => PROVIDER_ORDER.includes(id));
+        state.sectionOrder = normalizeSectionOrder(
+          reorderVisible(state.sectionOrder, providers)
+        );
+      }
       break;
     case "hotkeyToggleVisibility":
       state.hotkeyToggleVisibility = sanitizeHotkeyPreset("toggleVisibility", value);
@@ -2321,6 +2672,7 @@ app.on("before-quit", () => {
     }
   }
   fsWatchers.length = 0;
+  destroyProviderTrays();
   if (tray && !tray.isDestroyed()) {
     try {
       tray.destroy();

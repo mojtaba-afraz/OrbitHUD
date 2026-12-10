@@ -236,7 +236,7 @@ struct ShowcaseBannerRenderer {
     static func renderFullBentoHUD(viewModel: UsageViewModel, scale: CGFloat) -> (CGImage, CGSize)? {
         let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
         let view = ZStack {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.window, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [
@@ -248,7 +248,7 @@ struct ShowcaseBannerRenderer {
                     )
                 )
 
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.window, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: palette.windowGradient,
@@ -257,7 +257,7 @@ struct ShowcaseBannerRenderer {
                     )
                 )
 
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.window, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: palette.windowBorder,
@@ -267,52 +267,22 @@ struct ShowcaseBannerRenderer {
                     lineWidth: 1
                 )
 
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    OrbitHUDLogoVectorView(size: 15)
-
-                    Text("OrbitHUD")
-                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                        .foregroundColor(palette.primaryText)
-                        .fixedSize()
-
-                    Circle()
-                        .fill(palette.semanticHealthy)
-                        .frame(width: 5.5, height: 5.5)
-
-                    Text("Float")
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundColor(palette.mutedText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(palette.controlFill))
-
-                    if let acct = viewModel.activeAccountProfile {
-                        Text(acct.label)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(palette.secondaryText)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(palette.controlFill))
-                    }
-
-                    Spacer()
-                }
-                .frame(height: 22)
+            VStack(alignment: .leading, spacing: 12) {
+                HUDHeaderView(viewModel: viewModel, palette: palette, windowRole: .floatingHUD, showsMenu: false)
 
                 if viewModel.suggestedSwitchTarget != nil {
                     SmartSwitchBannerView(viewModel: viewModel, palette: palette)
                 }
 
                 if viewModel.enabledProviders.count > 1 {
-                    ProviderFilterBarView(viewModel: viewModel)
+                    ProviderFilterBarView(viewModel: viewModel, maxInlineProviders: 5)
                 }
 
-                QuotaBentoContentListView(viewModel: viewModel, cardNamespace: "showcase")
+                QuotaContentListView(viewModel: viewModel)
             }
-            .padding(13)
+            .padding(14)
         }
-        .frame(width: 356)
+        .frame(width: 360)
         .fixedSize(horizontal: false, vertical: true)
         .environment(\.colorScheme, palette.colorScheme)
 
@@ -326,13 +296,9 @@ struct ShowcaseBannerRenderer {
     @MainActor
     static func renderCompactPillHUD(viewModel: UsageViewModel, scale: CGFloat) -> (CGImage, CGSize)? {
         let palette = ThemePalette.forTheme(viewModel.resolvedTheme)
-        let items = viewModel.snapshot
-            .iosRingItems(relativeTo: viewModel.snapshot.timestamp)
-            .filter { viewModel.isRingItemVisible($0) }
-        let multiProvider = viewModel.enabledProviders.count > 1
 
         let view = ZStack {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.window, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [
@@ -344,7 +310,7 @@ struct ShowcaseBannerRenderer {
                     )
                 )
 
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.window, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: palette.windowGradient,
@@ -353,7 +319,7 @@ struct ShowcaseBannerRenderer {
                     )
                 )
 
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.window, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: palette.windowBorder,
@@ -363,56 +329,11 @@ struct ShowcaseBannerRenderer {
                     lineWidth: 1
                 )
 
-            HStack(spacing: 6) {
-                ForEach(items.prefix(4)) { item in
-                    HStack(spacing: 4.5) {
-                        GlassCircularGauge(
-                            fraction: item.remainingFraction,
-                            size: 24,
-                            lineWidth: 2.8,
-                            showPercentageText: false,
-                            palette: palette
-                        )
-
-                        VStack(alignment: .leading, spacing: 0.5) {
-                            Text("\(item.remainingPercentage)%")
-                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(palette.primaryText)
-
-                            HStack(spacing: 3) {
-                                if multiProvider {
-                                    Circle()
-                                        .fill(UsageWidgetLayout.accentColor(for: item.providerId))
-                                        .frame(width: 4, height: 4)
-                                }
-                                Text(shortPillLabel(item.title))
-                                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                                    .foregroundColor(palette.mutedText)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Image(systemName: "rectangle.expand.vertical")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(palette.secondaryText)
-                    .frame(width: 22, height: 22)
-                    .background(
-                        Circle()
-                            .fill(palette.controlFill)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(palette.controlBorder, lineWidth: 0.6)
-                            )
-                    )
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            CompactPillView(viewModel: viewModel, palette: palette)
+                .padding(.horizontal, 10)
         }
-        .frame(width: 356, height: 52)
+        .frame(height: 52)
+        .fixedSize()
         .environment(\.colorScheme, palette.colorScheme)
 
         let renderer = ImageRenderer(content: view)
@@ -420,17 +341,6 @@ struct ShowcaseBannerRenderer {
         renderer.isOpaque = false
         guard let cg = renderer.cgImage else { return nil }
         return (cg, CGSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
-    }
-
-    static func shortPillLabel(_ raw: String) -> String {
-        switch raw {
-        case "Gemini 5h": return "Gem 5h"
-        case "Gemini Wk": return "Gem Wk"
-        case "Claude 5h": return "Cld 5h"
-        case "Claude Wk": return "Cld Wk"
-        case "Argon 4": return "Argon"
-        default: return raw
-        }
     }
 
     static func renderShowcase(
