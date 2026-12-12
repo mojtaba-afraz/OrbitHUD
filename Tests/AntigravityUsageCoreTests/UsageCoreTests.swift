@@ -886,23 +886,19 @@ final class UsageCoreTests: XCTestCase {
     func testWatchedDirectoryScopingAndSettingsTabs() {
         // Antigravity-only must NOT watch .gemini root, .claude, .codex, or Cursor
         let agyOnly = UsageViewModel.watchedDirectoryRelativePaths(for: [.antigravity])
-        let agyPaths = agyOnly.map(\.relativePath)
+        let agyPaths = agyOnly
         XCTAssertTrue(agyPaths.contains(".gemini/antigravity/daemon"))
         XCTAssertFalse(agyPaths.contains(".gemini"))
         XCTAssertFalse(agyPaths.contains(".claude"))
         XCTAssertFalse(agyPaths.contains(".codex"))
-        XCTAssertTrue(agyOnly.allSatisfy { !$0.triggersExternalRefresh })
 
-        // Enabling Gemini + Claude adds their directories with external refresh enabled
+        // Enabling Gemini + Claude adds their directories, each once
         let multi = UsageViewModel.watchedDirectoryRelativePaths(for: [.antigravity, .claudeCode, .gemini])
-        let multiMap = Dictionary(uniqueKeysWithValues: multi.map { ($0.relativePath, $0.triggersExternalRefresh) })
-        // ~/.claude is written on every Claude Code prompt; it must not force API/Keychain refreshes
-        XCTAssertEqual(multiMap[".claude"], false)
-
-        let codexMap = Dictionary(uniqueKeysWithValues: UsageViewModel.watchedDirectoryRelativePaths(for: [.codex]).map { ($0.relativePath, $0.triggersExternalRefresh) })
-        XCTAssertEqual(codexMap[".codex"], false)
-        XCTAssertEqual(multiMap[".gemini"], true)
-        XCTAssertEqual(multiMap[".gemini/antigravity/daemon"], false)
+        XCTAssertTrue(multi.contains(".claude"))
+        XCTAssertTrue(multi.contains(".gemini"))
+        XCTAssertTrue(multi.contains(".gemini/antigravity/daemon"))
+        XCTAssertEqual(multi.count, Set(multi).count)
+        XCTAssertEqual(UsageViewModel.watchedDirectoryRelativePaths(for: [.codex]), [".codex"])
 
         // SettingsTab ordering & metadata
         XCTAssertEqual(SettingsTab.allCases, [.general, .providers, .accounts, .appearance, .alerts])

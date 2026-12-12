@@ -1061,48 +1061,41 @@ public final class UsageViewModel: ObservableObject {
         return min(base * pow(2.0, exponent), cap)
     }
 
+    /// Home-relative directories to watch for the enabled providers. A file event only triggers a
+    /// normal refresh: busy directories (e.g. `~/.claude`, `~/.codex`, Cursor's globalStorage) change
+    /// on every prompt, so events never force external API calls; a login or logout changes the
+    /// provider's credential fingerprint, which already bypasses the cache.
     public static func watchedDirectoryRelativePaths(
         for enabledProviders: Set<QuotaProviderID>
-    ) -> [(relativePath: String, triggersExternalRefresh: Bool)] {
+    ) -> [String] {
         var orderedPaths: [String] = []
-        var forceByPath: [String: Bool] = [:]
-
-        func append(_ path: String, triggersExternalRefresh: Bool) {
-            if let existing = forceByPath[path] {
-                forceByPath[path] = existing || triggersExternalRefresh
-            } else {
-                orderedPaths.append(path)
-                forceByPath[path] = triggersExternalRefresh
-            }
+        func append(_ path: String) {
+            if !orderedPaths.contains(path) { orderedPaths.append(path) }
         }
 
         for provider in QuotaProviderID.allCases where enabledProviders.contains(provider) {
             switch provider {
             case .antigravity:
-                append(".gemini/antigravity/daemon", triggersExternalRefresh: false)
-                append(".gemini/antigravity-ide/daemon", triggersExternalRefresh: false)
-                append(".gemini/antigravity-cli/daemon", triggersExternalRefresh: false)
+                append(".gemini/antigravity/daemon")
+                append(".gemini/antigravity-ide/daemon")
+                append(".gemini/antigravity-cli/daemon")
             case .claudeCode:
-                // Claude Code appends to ~/.claude/history.jsonl on every prompt; those writes must not
-                // force an API/Keychain refresh. Login changes are caught by the credential fingerprint.
-                append(".claude", triggersExternalRefresh: false)
+                append(".claude")
             case .codex:
-                // Codex appends to ~/.codex/history.jsonl on every prompt; login changes are caught by
-                // the auth.json credential fingerprint, so these writes must not force an API refresh.
-                append(".codex", triggersExternalRefresh: false)
+                append(".codex")
             case .githubCopilot:
-                append(".config/gh", triggersExternalRefresh: true)
-                append(".config/github-copilot", triggersExternalRefresh: true)
+                append(".config/gh")
+                append(".config/github-copilot")
             case .cursor:
-                append("Library/Application Support/Cursor/User/globalStorage", triggersExternalRefresh: true)
+                append("Library/Application Support/Cursor/User/globalStorage")
             case .gemini:
-                append(".gemini", triggersExternalRefresh: true)
+                append(".gemini")
             case .openRouter:
                 break
             }
         }
 
-        return orderedPaths.map { ($0, forceByPath[$0] ?? false) }
+        return orderedPaths
     }
 
     private func setupAuthAndDaemonWatchers() {
@@ -1112,10 +1105,10 @@ public final class UsageViewModel: ObservableObject {
         watcherSources.removeAll()
 
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let watchedEntries = Self.watchedDirectoryRelativePaths(for: enabledProviders)
+        let watchedPaths = Self.watchedDirectoryRelativePaths(for: enabledProviders)
 
-        for entry in watchedEntries {
-            let dir = home.appendingPathComponent(entry.relativePath)
+        for relativePath in watchedPaths {
+            let dir = home.appendingPathComponent(relativePath)
             guard FileManager.default.fileExists(atPath: dir.path) else { continue }
             let fd = open(dir.path, O_EVTONLY)
             guard fd >= 0 else { continue }
