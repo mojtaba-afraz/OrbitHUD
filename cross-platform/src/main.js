@@ -20,6 +20,7 @@ const os = require("node:os");
 const { ProviderManager } = require("./providers/providerManager");
 const { PROVIDER_META, PROVIDER_ORDER } = require("./providers/types");
 const { getWatchedDirsForProviders } = require("./watchedPaths");
+const { fastRecoveryIntervalMs } = require("./recoveryBackoff");
 const {
   checkForUpdate,
   downloadFileWithProgress,
@@ -116,7 +117,8 @@ let pendingQuotaUserInitiated = false;
 let consecutiveAgyDisconnects = 0;
 const fsWatchers = [];
 let watcherDebounceTimer = null;
-let pendingWatcherForce = false;
+let fastRecoveryStreak = 0; // consecutive fast-recovery polls; drives the exponential backoff
+let saveStateTimer = null;
 let isWindowHiddenByHotkey = false;
 let hotkeyStatuses = {
   toggleVisibility: "disabled",
@@ -664,7 +666,20 @@ function showAllGroups() {
   sendStateToRenderer();
 }
 
+/** Coalesces frequent background writes (every poll) into at most one write per 15s. */
+function saveStateSoon() {
+  if (saveStateTimer) return;
+  saveStateTimer = setTimeout(() => {
+    saveStateTimer = null;
+    saveState();
+  }, 15_000);
+}
+
 function saveState() {
+  if (saveStateTimer) {
+    clearTimeout(saveStateTimer);
+    saveStateTimer = null;
+  }
   try {
     fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
     fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), "utf8");
@@ -1197,12 +1212,26 @@ function scheduleRefreshTimer(intervalMs) {
 
 function updateAdaptivePolling(providerStatuses) {
   const statuses = providerStatuses || {};
-  const needsFastRecovery = (state.enabledProviders || ["antigravity"]).some((pid) => {
-    const st = statuses[pid]?.status;
-    return st === "auth_required" || st === "disconnected";
-  });
+  // Only the local Antigravity server needs fast recovery. External providers are cached until
+  // their own backoff expires, so polling faster for them only re-ran the local discovery.
+  const agyStatus = (state.enabledProviders || ["antigravity"]).includes("antigravity")
+    ? statuses.antigravity?.status
+    : null;
+  const awaitingLogin = Boolean(state.accountSwitcherEnabled && accountRuntime.isAwaitingNewLogin);
+  const needsFastRecovery =
+    awaitingLogin || agyStatus === "auth_required" || agyStatus === "disconnected";
   const baseIntervalMs = sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds) * 1000;
-  scheduleRefreshTimer(needsFastRecovery ? 3000 : baseIntervalMs);
+  if (!needsFastRecovery) {
+    fastRecoveryStreak = 0;
+    scheduleRefreshTimer(baseIntervalMs);
+    return;
+  }
+  const intervalMs = fastRecoveryIntervalMs(fastRecoveryStreak, baseIntervalMs, {
+    holdFastest: awaitingLogin,
+    signedOut: agyStatus === "auth_required",
+  });
+  fastRecoveryStreak += 1;
+  scheduleRefreshTimer(intervalMs);
 }
 
 function toggleWindowVisibilityByHotkey() {
@@ -1261,16 +1290,18 @@ function setupAuthAndDaemonWatchers() {
     platform: process.platform,
   });
 
-  const triggerDebouncedRefresh = (triggersExternal) => {
-    pendingWatcherForce = pendingWatcherForce || Boolean(triggersExternal);
+  // File events never force external API calls: busy directories change on every prompt and a
+  // forced fetch would skip rate-limit backoff. Login/logout changes the credential fingerprint,
+  // which already bypasses the provider cache.
+  const triggerDebouncedRefresh = () => {
+    // Something changed on disk (e.g. Antigravity wrote a daemon file): retry quickly again.
+    fastRecoveryStreak = 0;
     if (watcherDebounceTimer) {
       clearTimeout(watcherDebounceTimer);
     }
     watcherDebounceTimer = setTimeout(() => {
       watcherDebounceTimer = null;
-      const shouldForce = pendingWatcherForce;
-      pendingWatcherForce = false;
-      refreshQuota(shouldForce);
+      refreshQuota(false);
     }, 500);
   };
 
@@ -1278,7 +1309,7 @@ function setupAuthAndDaemonWatchers() {
     try {
       if (!fs.existsSync(entry.dir)) continue;
       const watcher = fs.watch(entry.dir, { persistent: false }, () => {
-        triggerDebouncedRefresh(entry.triggersExternalRefresh);
+        triggerDebouncedRefresh();
       });
       watcher.on("error", () => {});
       fsWatchers.push(watcher);
@@ -1289,6 +1320,7 @@ function setupAuthAndDaemonWatchers() {
 }
 
 async function refreshQuota(force = false, userInitiated = false) {
+  if (userInitiated) fastRecoveryStreak = 0;
   if (isRefreshingQuota) {
     pendingQuotaRefresh = true;
     pendingQuotaForce = pendingQuotaForce || Boolean(force);
@@ -1504,7 +1536,8 @@ async function refreshQuota(force = false, userInitiated = false) {
           measuredBentoHeight = null;
           applyWindowMode();
         }
-        saveState();
+        // Refresh results only seed the next launch; batch them instead of a sync write per poll.
+        saveStateSoon();
         updateAdaptivePolling(merged.providerStatuses);
       }
       sendStateToRenderer();
@@ -2658,6 +2691,7 @@ app.on("will-quit", () => {
 });
 
 app.on("before-quit", () => {
+  if (saveStateTimer) saveState();
   if (refreshTimer) {
     clearInterval(refreshTimer);
     refreshTimer = null;

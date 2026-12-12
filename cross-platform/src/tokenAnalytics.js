@@ -39,7 +39,12 @@ function utcDayKey(date) {
   return `${y}-${m}-${d}`;
 }
 
-function parseTranscriptJSONL(content) {
+/**
+ * @param {string} content transcript.jsonl text
+ * @param {number} [fallbackMs] timestamp for steps without a parseable `created_at`. Pass the
+ *   file's mtime so re-parsing never moves old steps into "today".
+ */
+function parseTranscriptJSONL(content, fallbackMs = Date.now()) {
   if (!content || typeof content !== "string") return [];
   const steps = [];
   for (const line of content.split(/\r?\n/)) {
@@ -60,7 +65,7 @@ function parseTranscriptJSONL(content) {
 
     const parsedDate = obj.created_at ? Date.parse(obj.created_at) : NaN;
     steps.push({
-      createdAtMs: Number.isFinite(parsedDate) ? parsedDate : Date.now(),
+      createdAtMs: Number.isFinite(parsedDate) ? parsedDate : fallbackMs,
       model: typeof obj.model === "string" && obj.model ? obj.model : "unknown",
       inputTokens,
       outputTokens,
@@ -244,7 +249,7 @@ class TranscriptUsageAggregator {
           continue;
         }
         const raw = fs.readFileSync(item.filePath, "utf8");
-        const parsed = parseTranscriptJSONL(raw);
+        const parsed = parseTranscriptJSONL(raw, item.mtimeMs);
         this.fileCache.set(item.filePath, {
           mtimeMs: item.mtimeMs,
           size: item.size,

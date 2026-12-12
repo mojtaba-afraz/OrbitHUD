@@ -5,7 +5,9 @@ const { makeProviderResult } = require("./types");
 
 async function fetchAntigravityProvider(options = {}) {
   const forceRefresh = options.forceRefresh !== false;
-  const live = await fetchLiveQuotaStatus(forceRefresh);
+  const live = await fetchLiveQuotaStatus(forceRefresh, {
+    forceProcessScan: Boolean(options.userInitiated),
+  });
 
   if (live?.status === "auth_required") {
     return makeProviderResult("antigravity", {

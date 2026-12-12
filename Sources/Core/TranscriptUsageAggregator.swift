@@ -42,7 +42,9 @@ public final class TranscriptUsageAggregator {
     }
 
     /// Parses the content of a single `transcript.jsonl` file and extracts token steps.
-    public static func parseTranscriptJSONL(_ content: String) -> [ParsedTranscriptStep] {
+    /// - Parameter fallbackDate: timestamp for steps without a parseable `created_at`. Pass the
+    ///   file's modification date so re-parsing never moves old steps into "today".
+    public static func parseTranscriptJSONL(_ content: String, fallbackDate: Date = Date()) -> [ParsedTranscriptStep] {
         var steps: [ParsedTranscriptStep] = []
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -66,11 +68,11 @@ public final class TranscriptUsageAggregator {
             }
 
             let rawModel = (obj["model"] as? String) ?? "unknown"
-            var date = Date()
+            var date = fallbackDate
             if let createdStr = obj["created_at"] as? String {
                 date = isoFormatter.date(from: createdStr)
                     ?? fallbackFormatter.date(from: createdStr)
-                    ?? Date()
+                    ?? fallbackDate
             }
 
             steps.append(
@@ -230,7 +232,7 @@ public final class TranscriptUsageAggregator {
             }
 
             if let content = try? String(contentsOf: item.url, encoding: .utf8) {
-                let parsed = Self.parseTranscriptJSONL(content)
+                let parsed = Self.parseTranscriptJSONL(content, fallbackDate: item.modDate)
                 updatedEntries[item.path] = CachedTranscriptFile(
                     modificationDate: item.modDate,
                     fileSize: item.fileSize,
