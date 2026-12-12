@@ -134,7 +134,6 @@ const { getWatchedDirsForProviders } = require("../src/watchedPaths");
   assert.ok(agyDirs.some((d) => d.includes("antigravity")));
   assert.ok(!agyDirs.some((d) => d.endsWith(`${path.sep}.gemini`)));
   assert.ok(!agyDirs.some((d) => d.includes(".claude")));
-  assert.ok(agyOnly.every((e) => e.triggersExternalRefresh === false));
 
   const multi = getWatchedDirsForProviders(["antigravity", "claude-code", "gemini"], {
     home: "/tmp/test-home",
@@ -143,13 +142,12 @@ const { getWatchedDirsForProviders } = require("../src/watchedPaths");
   });
   const claudeEntry = multi.find((e) => e.dir.endsWith(`${path.sep}.claude`));
   const geminiEntry = multi.find((e) => e.dir.endsWith(`${path.sep}.gemini`));
-  // ~/.claude is written on every Claude Code prompt; it must not force API/credential refreshes
-  assert.ok(claudeEntry && claudeEntry.triggersExternalRefresh === false);
+  assert.ok(claudeEntry);
   const codexEntries = getWatchedDirsForProviders(["codex"], { home: "/tmp/test-home", env: {}, platform: "linux" });
-  assert.ok(codexEntries.length === 1 && codexEntries[0].triggersExternalRefresh === false);
+  assert.ok(codexEntries.length === 1);
   const codexCustom = getWatchedDirsForProviders(["codex"], { home: "/tmp/test-home", env: { CODEX_HOME: "/tmp/cx" }, platform: "win32" });
-  assert.ok(codexCustom[0].dir === path.normalize("/tmp/cx") && codexCustom[0].triggersExternalRefresh === false);
-  assert.ok(geminiEntry && geminiEntry.triggersExternalRefresh === true);
+  assert.ok(codexCustom[0].dir === path.normalize("/tmp/cx"));
+  assert.ok(geminiEntry);
   console.log("  ✓ Scoped FileSystem watcher path filtering passed");
 }
 

@@ -15,50 +15,39 @@ function getWatchedDirsForProviders(enabledProviders = ["antigravity"], options 
   const platform = options.platform || process.platform;
   const enabled = new Set(Array.isArray(enabledProviders) ? enabledProviders : ["antigravity"]);
 
+  // A file event only triggers a normal refresh: busy directories (~/.claude, ~/.codex, Cursor's
+  // globalStorage) change on every prompt, so events never force external API calls; a login or
+  // logout changes the provider's credential fingerprint, which already bypasses the cache.
   const ordered = [];
-  const forceMap = new Map();
-
-  function add(dir, triggersExternalRefresh) {
+  function add(dir) {
     if (!dir) return;
     const normalized = path.normalize(dir);
-    if (forceMap.has(normalized)) {
-      forceMap.set(normalized, forceMap.get(normalized) || Boolean(triggersExternalRefresh));
-    } else {
-      ordered.push(normalized);
-      forceMap.set(normalized, Boolean(triggersExternalRefresh));
-    }
+    if (!ordered.includes(normalized)) ordered.push(normalized);
   }
 
   if (enabled.has("antigravity")) {
     for (const dir of getCandidateDaemonDirs(home)) {
-      add(dir, false);
+      add(dir);
     }
   }
   if (enabled.has("claude-code")) {
-    // Claude Code appends to ~/.claude/history.jsonl etc. on every prompt. Those writes must not
-    // force an API/credential refresh; login changes are caught by the credential fingerprint.
-    add(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), false);
+    add(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"));
   }
   if (enabled.has("codex")) {
-    // Codex appends to history.jsonl on every prompt; auth.json changes are caught by the
-    // credential fingerprint, so these writes must not force an API refresh.
-    add(env.CODEX_HOME || path.join(home, ".codex"), false);
+    add(env.CODEX_HOME || path.join(home, ".codex"));
   }
   if (enabled.has("github-copilot")) {
-    add(path.join(home, ".config", "gh"), true);
-    add(path.join(home, ".config", "github-copilot"), true);
+    add(path.join(home, ".config", "gh"));
+    add(path.join(home, ".config", "github-copilot"));
   }
   if (enabled.has("cursor")) {
-    add(path.dirname(getCursorStateDbPath(platform, home, env)), true);
+    add(path.dirname(getCursorStateDbPath(platform, home, env)));
   }
   if (enabled.has("gemini")) {
-    add(path.join(home, ".gemini"), true);
+    add(path.join(home, ".gemini"));
   }
 
-  return ordered.map((dir) => ({
-    dir,
-    triggersExternalRefresh: forceMap.get(dir) === true,
-  }));
+  return ordered.map((dir) => ({ dir }));
 }
 
 module.exports = {
