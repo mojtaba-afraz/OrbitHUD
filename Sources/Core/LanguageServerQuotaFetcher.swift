@@ -20,6 +20,11 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
     private let connectionLock = NSLock()
     private var lastWorkingScheme: String = "https"
     private var lastWorkingConnection: LanguageServerConnection?
+    private var lastProcessScanAt: Date?
+
+    /// Minimum gap between `ps` scans when a fast candidate already answered (signed out).
+    /// The scan spawns processes and parses every process environment, so it is the costliest step.
+    public static let processScanMinInterval: TimeInterval = 30
 
     private lazy var localSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -235,6 +240,13 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
             return .authRequired(message: "Not signed in to Antigravity")
         }
 
+        // A parseable quota payload wins: auth keywords may legitimately appear inside
+        // group/bucket descriptions of a successful response.
+        if (200...299).contains(statusCode),
+           let groups = parseRetrieveUserQuotaSummaryJSON(data), !groups.isEmpty {
+            return .connected(groups)
+        }
+
         if let rawText = String(data: data, encoding: .utf8) {
             let lower = rawText.lowercased()
             if lower.contains("unauthenticated")
@@ -249,10 +261,6 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
 
         guard (200...299).contains(statusCode) else {
             return nil
-        }
-
-        if let groups = parseRetrieveUserQuotaSummaryJSON(data), !groups.isEmpty {
-            return .connected(groups)
         }
 
         // Valid JSON response with an explicit empty `groups: []` array indicates no active authenticated quota
@@ -276,7 +284,8 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
         return nil
     }
 
-    public func fetchLiveQuotaResult() async -> AntigravityQuotaFetchResult {
+    /// - Parameter forceProcessScan: bypass the `ps` scan throttle (user-initiated refresh).
+    public func fetchLiveQuotaResult(forceProcessScan: Bool = false) async -> AntigravityQuotaFetchResult {
         var candidates: [LanguageServerConnection] = []
 
         // 1. Check current environment variables if launched from Antigravity
@@ -322,8 +331,17 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
             }
         }
 
-        // 5. Fallback to `ps auxeww` discovery if fast candidates did not yield live quota
-        for discovered in discoverConnectionsFromPs() where !tried.contains(discovered) {
+        // 5. Fallback to `ps auxeww` discovery if fast candidates did not yield live quota.
+        // When a fast candidate already reported "signed out", the live server is known, so
+        // rescanning every poll only burns CPU: throttle it.
+        let processCandidates: [LanguageServerConnection]
+        if sawAuthRequired != nil && !forceProcessScan && !shouldRunProcessScan(now: Date()) {
+            processCandidates = []
+        } else {
+            markProcessScan(now: Date())
+            processCandidates = discoverConnectionsFromPs()
+        }
+        for discovered in processCandidates where !tried.contains(discovered) {
             tried.insert(discovered)
             for scheme in ["https", "http"] {
                 if let result = await queryQuotaSummaryResult(scheme: scheme, connection: discovered) {
@@ -355,6 +373,19 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
         connectionLock.lock()
         lastWorkingConnection = conn
         lastWorkingScheme = scheme
+        connectionLock.unlock()
+    }
+
+    private func shouldRunProcessScan(now: Date) -> Bool {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        guard let last = lastProcessScanAt else { return true }
+        return now.timeIntervalSince(last) >= Self.processScanMinInterval
+    }
+
+    private func markProcessScan(now: Date) {
+        connectionLock.lock()
+        lastProcessScanAt = now
         connectionLock.unlock()
     }
 
@@ -596,7 +627,8 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
 
     private func discoverConnectionsFromPs() -> [LanguageServerConnection] {
         var all: [LanguageServerConnection] = []
-        for args in [["auxeww"], ["efww"]] {
+        // BSD `ps` rejects `efww` ("illegal option -- f"); `auxeww` already includes environments.
+        for args in [["auxeww"]] {
             if let out = Self.runCommand("/bin/ps", arguments: args) {
                 for conn in Self.parseConnectionsFromPsOutput(out) {
                     if !all.contains(conn) {
@@ -642,7 +674,8 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
         process.arguments = arguments
         let outPipe = Pipe()
         process.standardOutput = outPipe
-        process.standardError = Pipe()
+        // Never leave stderr in an unread pipe: a full pipe buffer would block the child forever.
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()

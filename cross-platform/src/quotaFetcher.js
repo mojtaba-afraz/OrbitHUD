@@ -5,7 +5,23 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const https = require("node:https");
-const { execFileSync } = require("node:child_process");
+const { execFile } = require("node:child_process");
+
+/**
+ * Async `execFile` returning stdout ("" on any failure). Process discovery used to run with
+ * `execFileSync`, which froze the Electron main process (and the UI) for the whole scan.
+ */
+function runCommand(file, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(file, args, { encoding: "utf8", ...options }, (err, stdout) => {
+      resolve(err ? "" : String(stdout || ""));
+    });
+  });
+}
+
+/** Minimum gap between OS process scans when a fast candidate already answered (signed out). */
+const PROCESS_SCAN_MIN_INTERVAL_MS = 30_000;
+let lastProcessScanAt = 0;
 
 const PORT_PATTERNS = [
   /ANTIGRAVITY_LS_ADDRESS=(?:https?:\/\/)?(?:localhost|127\.0\.0\.1):(\d+)/gi,
@@ -304,7 +320,7 @@ function parseConnectionsFromText(text) {
   return paired;
 }
 
-function discoverOnLinux() {
+async function discoverOnLinux() {
   const lines = [];
   try {
     const entries = fs.readdirSync("/proc");
@@ -338,38 +354,26 @@ function discoverOnLinux() {
     // ignore
   }
 
-  try {
-    const psOut = execFileSync("/bin/ps", ["auxeww"], {
-      encoding: "utf8",
-      timeout: 3000,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    lines.push(psOut);
-  } catch {
-    // ignore
-  }
+  const psOut = await runCommand("/bin/ps", ["auxeww"], {
+    timeout: 3000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (psOut) lines.push(psOut);
 
   return parseConnectionsFromText(lines.join("\n"));
 }
 
-function discoverOnMacOS() {
-  const chunks = [];
-  for (const args of [["auxeww"], ["efww"]]) {
-    try {
-      const out = execFileSync("/bin/ps", args, {
-        encoding: "utf8",
-        timeout: 3000,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      chunks.push(out);
-    } catch {
-      // ignore
-    }
-  }
-  return parseConnectionsFromText(chunks.join("\n"));
+async function discoverOnMacOS() {
+  const chunks = await Promise.all(
+    // BSD `ps` rejects `efww` ("illegal option -- f"); `auxeww` already includes environments.
+    [["auxeww"]].map((args) =>
+      runCommand("/bin/ps", args, { timeout: 3000, maxBuffer: 16 * 1024 * 1024 })
+    )
+  );
+  return parseConnectionsFromText(chunks.filter(Boolean).join("\n"));
 }
 
-function discoverOnWindows() {
+async function discoverOnWindows() {
   const chunks = [];
 
   // Include any ports from daemon/*.json in case csrfToken was redacted on disk
@@ -454,17 +458,16 @@ foreach ($p in $procs) {
     Write-Output ("agy " + $cmd + " " + $portArgs + " " + $envStr)
 }
 `.trim();
-    const out = execFileSync(
+    const out = await runCommand(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", psScript],
       {
-        encoding: "utf8",
         timeout: 8000,
         maxBuffer: 16 * 1024 * 1024,
         windowsHide: true,
       }
     );
-    chunks.push(out);
+    if (out) chunks.push(out);
   } catch {
     // ignore
   }
@@ -508,7 +511,7 @@ function discoverFastConnections() {
   return candidates;
 }
 
-function discoverConnections(platform = process.platform) {
+async function discoverConnections(platform = process.platform) {
   const candidates = discoverFastConnections();
   const seen = new Set(candidates.map((c) => `${c.port}:${c.csrfToken}`));
   const pushUnique = (conn) => {
@@ -523,11 +526,11 @@ function discoverConnections(platform = process.platform) {
   // 4. OS-specific live process discovery fallback
   let osConns = [];
   if (platform === "linux") {
-    osConns = discoverOnLinux();
+    osConns = await discoverOnLinux();
   } else if (platform === "win32") {
-    osConns = discoverOnWindows();
+    osConns = await discoverOnWindows();
   } else {
-    osConns = discoverOnMacOS();
+    osConns = await discoverOnMacOS();
   }
 
   for (const c of osConns) {
@@ -724,6 +727,19 @@ function classifyQuotaHttpResponse(statusCode, body) {
     return { status: "auth_required", message: "Not signed in to Antigravity" };
   }
 
+  // A parseable quota payload wins: auth keywords may legitimately appear inside
+  // group/bucket descriptions of a successful response.
+  if (statusCode >= 200 && statusCode < 300) {
+    try {
+      const parsed = parseQuotaSummaryResponse(body);
+      if (parsed && Array.isArray(parsed.groups) && parsed.groups.length > 0) {
+        return { status: "connected", ...parsed };
+      }
+    } catch {
+      // fall through to the auth / empty-payload checks below
+    }
+  }
+
   if (typeof body === "string" && body.length > 0) {
     const lower = body.toLowerCase();
     if (
@@ -814,7 +830,11 @@ async function fetchQuotaWithFallback(scheme, port, csrfToken, forceRefresh = tr
   return null;
 }
 
-async function fetchLiveQuotaStatus(forceRefresh = true) {
+/**
+ * @param {boolean} forceRefresh ask the language server to refresh its quota
+ * @param {{forceProcessScan?: boolean}} options forceProcessScan bypasses the OS scan throttle
+ */
+async function fetchLiveQuotaStatus(forceRefresh = true, options = {}) {
   const tried = new Set();
   let sawAuthRequired = null;
 
@@ -834,8 +854,19 @@ async function fetchLiveQuotaStatus(forceRefresh = true) {
     }
   }
 
-  // 2. Fallback to full OS process & PEB environment discovery
-  for (const candidate of discoverConnections()) {
+  // 2. Fallback to full OS process & PEB environment discovery. When a fast candidate already
+  // reported "signed out", the live server is known, so rescanning every poll only burns CPU.
+  const nowMs = Date.now();
+  const scanThrottled =
+    sawAuthRequired &&
+    !options.forceProcessScan &&
+    nowMs - lastProcessScanAt < PROCESS_SCAN_MIN_INTERVAL_MS;
+  let osCandidates = [];
+  if (!scanThrottled) {
+    lastProcessScanAt = nowMs;
+    osCandidates = await discoverConnections();
+  }
+  for (const candidate of osCandidates) {
     const key = `${candidate.port}:${candidate.csrfToken}`;
     if (tried.has(key)) continue;
     tried.add(key);

@@ -74,10 +74,10 @@ public final class UsageViewModel: ObservableObject {
     }
     @Published public var refreshIntervalSeconds: Int {
         didSet {
+            // Assigning inside didSet does not re-trigger the observer, so continue with the clean value.
             let clean = RefreshIntervalPreset.sanitized(refreshIntervalSeconds)
             if clean != refreshIntervalSeconds {
                 refreshIntervalSeconds = clean
-                return
             }
             UserDefaults.standard.set(clean, forKey: "refreshIntervalSeconds")
             updateAdaptivePollingInterval()
@@ -282,7 +282,6 @@ public final class UsageViewModel: ObservableObject {
             let valid = [5, 10, 15].contains(accountSwitchThresholdPercent) ? accountSwitchThresholdPercent : 5
             if valid != accountSwitchThresholdPercent {
                 accountSwitchThresholdPercent = valid
-                return
             }
             UserDefaults.standard.set(valid, forKey: "accountSwitchThresholdPercent_v1")
         }
@@ -695,9 +694,12 @@ public final class UsageViewModel: ObservableObject {
     private var pendingUserInitiated: Bool = false
     private var pendingNewAccountRetryCount: Int = 0
     private var pendingNewAccountRetryWorkItem: DispatchWorkItem?
-    private var pendingWatcherForceExternal: Bool = false
     private var watcherSources: [DispatchSourceFileSystemObject] = []
     private var watcherDebounceWorkItem: DispatchWorkItem?
+    /// Consecutive polls spent in fast-recovery mode; drives the exponential backoff.
+    private var fastRecoveryStreak: Int = 0
+    private var lastPersistedSnapshotGroups: [QuotaGroup]?
+    private var lastSnapshotPersistAt: Date?
     private var externalCache: [QuotaProviderID: (groups: [QuotaGroup], status: ProviderStatusInfo, nextAllowedAt: Date, credentialFingerprint: String?)] = [:]
 
     public init() {
@@ -1025,8 +1027,38 @@ public final class UsageViewModel: ObservableObject {
             }
             return state == .authRequired || state == .disconnected
         }()
-        let targetInterval: TimeInterval = needsFastRecovery ? 3.0 : TimeInterval(refreshIntervalSeconds)
-        scheduleTimer(interval: targetInterval)
+        let userInterval = TimeInterval(refreshIntervalSeconds)
+        guard needsFastRecovery else {
+            fastRecoveryStreak = 0
+            scheduleTimer(interval: userInterval)
+            return
+        }
+        let signedOut = providerStatuses[.antigravity]?.state == .authRequired
+        let interval = Self.fastRecoveryInterval(
+            streak: fastRecoveryStreak,
+            userInterval: userInterval,
+            // An active add-account flow stays at the fastest rate: the user is signing in right now.
+            holdFastest: accountSwitcherEnabled && isAwaitingNewAccountLogin,
+            signedOut: signedOut
+        )
+        fastRecoveryStreak += 1
+        scheduleTimer(interval: interval)
+    }
+
+    /// Recovery poll interval: 3s, 6s, 12s, … capped at 10s while signed out (sign-in is not
+    /// observable on disk) and 30s while disconnected (daemon-file watchers catch the restart),
+    /// and never slower than the user's own interval.
+    public static func fastRecoveryInterval(
+        streak: Int,
+        userInterval: TimeInterval,
+        holdFastest: Bool,
+        signedOut: Bool
+    ) -> TimeInterval {
+        let base: TimeInterval = 3.0
+        if holdFastest { return base }
+        let cap = min(signedOut ? 10.0 : 30.0, max(userInterval, base))
+        let exponent = Double(min(max(streak, 0), 8))
+        return min(base * pow(2.0, exponent), cap)
     }
 
     public static func watchedDirectoryRelativePaths(
@@ -1088,7 +1120,6 @@ public final class UsageViewModel: ObservableObject {
             let fd = open(dir.path, O_EVTONLY)
             guard fd >= 0 else { continue }
 
-            let shouldForceExternal = entry.triggersExternalRefresh
             let source = DispatchSource.makeFileSystemObjectSource(
                 fileDescriptor: fd,
                 eventMask: [.write, .delete, .rename, .extend, .attrib],
@@ -1096,7 +1127,7 @@ public final class UsageViewModel: ObservableObject {
             )
             source.setEventHandler { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.scheduleDebouncedWatcherRefresh(forceExternal: shouldForceExternal)
+                    self?.scheduleDebouncedWatcherRefresh()
                 }
             }
             source.setCancelHandler {
@@ -1107,15 +1138,17 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
-    private func scheduleDebouncedWatcherRefresh(forceExternal: Bool) {
-        pendingWatcherForceExternal = pendingWatcherForceExternal || forceExternal
+    /// File events never force external API calls: busy directories such as `~/.claude` change on
+    /// every prompt, and a forced fetch would skip rate-limit backoff. A login or logout changes the
+    /// provider's credential fingerprint, which already bypasses the cache.
+    private func scheduleDebouncedWatcherRefresh() {
+        // Something changed on disk (e.g. Antigravity wrote a daemon file): retry quickly again.
+        fastRecoveryStreak = 0
         watcherDebounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let shouldForce = self.pendingWatcherForceExternal
-            self.pendingWatcherForceExternal = false
             Task { @MainActor in
-                await self.refreshNow(forceExternal: shouldForce)
+                await self.refreshNow()
             }
         }
         watcherDebounceWorkItem = work
@@ -1131,6 +1164,7 @@ public final class UsageViewModel: ObservableObject {
 
     public func refreshNow(forceExternal: Bool = false, userInitiated: Bool = false) async {
         if userInitiated {
+            fastRecoveryStreak = 0
             isManualRefreshing = true
             claudeFetcher.clearKeychainDenial()
             copilotFetcher.clearKeychainDenial()
@@ -1181,7 +1215,7 @@ public final class UsageViewModel: ObservableObject {
 
         let agyTask: Task<(quota: AntigravityQuotaFetchResult, userStatus: AntigravityUserStatus?)?, Never> = Task.detached(priority: .utility) {
             guard agyEnabled else { return nil }
-            let quotaRes = await agyFetcher.fetchLiveQuotaResult()
+            let quotaRes = await agyFetcher.fetchLiveQuotaResult(forceProcessScan: userInitiated)
             var userStatus: AntigravityUserStatus? = nil
             if shouldFetchAgyUserStatus, case .connected = quotaRes {
                 userStatus = await agyFetcher.fetchUserStatus()
@@ -1385,8 +1419,19 @@ public final class UsageViewModel: ObservableObject {
         let historyDataToPersist = didMutateHistory ? burnRateTracker.encodeHistoryData() : nil
         let tracker = burnRateTracker
 
+        // The snapshot only seeds the next launch: write it when quota changed, or once a minute.
+        let snapshotChanged = lastPersistedSnapshotGroups != mergedGroups
+        let snapshotStale = lastSnapshotPersistAt.map { now.timeIntervalSince($0) >= 60 } ?? true
+        let shouldPersistSnapshot = snapshotChanged || snapshotStale
+        if shouldPersistSnapshot {
+            lastPersistedSnapshotGroups = mergedGroups
+            lastSnapshotPersistAt = now
+        }
+
         Self.persistenceQueue.async {
-            SharedSnapshotStorage.save(newSnapshot)
+            if shouldPersistSnapshot {
+                SharedSnapshotStorage.save(newSnapshot)
+            }
             if let historyDataToPersist {
                 tracker.writeHistoryData(historyDataToPersist)
             }
