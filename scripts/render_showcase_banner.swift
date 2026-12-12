@@ -364,7 +364,7 @@ struct ShowcaseBannerRenderer {
             drawSquircleIcon(ctx, image: logoCG, rect: CGRect(x: leftX, y: CGFloat(h) - 178, width: 88, height: 88), radius: 20)
         }
         drawText(ctx, "OrbitHUD", at: CGPoint(x: leftX + 108, y: CGFloat(h) - 142), fontSize: 54, weight: .bold, color: .white)
-        drawPill(ctx, text: "v1.5", x: leftX + 356, y: CGFloat(h) - 130, bg: cCyan.withAlphaComponent(0.16), stroke: cCyan.withAlphaComponent(0.55), textColor: cCyan, fontSize: 20)
+        drawPill(ctx, text: "v1.6", x: leftX + 356, y: CGFloat(h) - 130, bg: cCyan.withAlphaComponent(0.16), stroke: cCyan.withAlphaComponent(0.55), textColor: cCyan, fontSize: 20)
         drawText(ctx, "Local AI Quota Manager & Smart Account Switcher", at: CGPoint(x: leftX + 110, y: CGFloat(h) - 174), fontSize: 23, weight: .semibold, color: cEmerald)
 
         drawText(ctx, "Track every AI quota.", at: CGPoint(x: leftX, y: CGFloat(h) - 315), fontSize: 70, weight: .heavy, color: .white)
@@ -394,7 +394,7 @@ struct ShowcaseBannerRenderer {
         }
 
         // Bottom platform strip
-        let plats = ["Homebrew", "WinGet", "AUR", "macOS · Win · Linux"]
+        let plats = ["macOS", "Windows", "Linux", "Open source · MIT"]
         var bx = leftX
         for p in plats {
             bx += drawPill(ctx, text: p, x: bx, y: 120, bg: NSColor.white.withAlphaComponent(0.06), stroke: NSColor.white.withAlphaComponent(0.16), textColor: NSColor(calibratedWhite: 0.85, alpha: 1.0), fontSize: 17) + 10
