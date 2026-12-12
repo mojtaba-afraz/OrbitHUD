@@ -12,8 +12,62 @@ public enum KeychainLookupResult: Equatable {
 public enum ProviderCredentialStore {
     private static let serviceName = "OrbitHUD-Provider-Keys"
 
+    // Our own items are ACL'd to this (ad-hoc signed) binary, so after every update each read
+    // can prompt. Read each key at most once per launch; a denial is remembered until
+    // `clearDeniedKeys()` (user-initiated refresh) so background polling never re-prompts.
+    private static let cacheLock = NSLock()
+    private static var cachedKeys: [QuotaProviderID: String] = [:]
+    private static var resolvedProviders: Set<QuotaProviderID> = []
+    private static var deniedProviders: Set<QuotaProviderID> = []
+
     public static func loadKey(for provider: QuotaProviderID) -> String? {
-        readGenericKeychainPassword(service: serviceName, account: provider.rawValue)
+        cacheLock.lock()
+        if resolvedProviders.contains(provider) {
+            let cached = cachedKeys[provider]
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let result = readGenericKeychainPasswordDetailed(service: serviceName, account: provider.rawValue)
+
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        resolvedProviders.insert(provider)
+        switch result {
+        case .found(let value):
+            cachedKeys[provider] = value
+            deniedProviders.remove(provider)
+            return value
+        case .notFound:
+            cachedKeys.removeValue(forKey: provider)
+            deniedProviders.remove(provider)
+            return nil
+        case .denied:
+            cachedKeys.removeValue(forKey: provider)
+            deniedProviders.insert(provider)
+            return nil
+        }
+    }
+
+    /// Lets the next `loadKey` retry providers whose read was denied.
+    public static func clearDeniedKeys() {
+        cacheLock.lock()
+        resolvedProviders.subtract(deniedProviders)
+        deniedProviders.removeAll()
+        cacheLock.unlock()
+    }
+
+    private static func updateCache(_ value: String?, for provider: QuotaProviderID) {
+        cacheLock.lock()
+        resolvedProviders.insert(provider)
+        deniedProviders.remove(provider)
+        if let value {
+            cachedKeys[provider] = value
+        } else {
+            cachedKeys.removeValue(forKey: provider)
+        }
+        cacheLock.unlock()
     }
 
     @discardableResult
@@ -32,7 +86,9 @@ public enum ProviderCredentialStore {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
         ]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        let saved = SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        updateCache(saved ? cleaned : nil, for: provider)
+        return saved
     }
 
     public static func deleteKey(for provider: QuotaProviderID) {
@@ -42,6 +98,7 @@ public enum ProviderCredentialStore {
             kSecAttrAccount as String: provider.rawValue
         ]
         SecItemDelete(query as CFDictionary)
+        updateCache(nil, for: provider)
     }
 
     public static func hasKey(for provider: QuotaProviderID) -> Bool {

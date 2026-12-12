@@ -52,32 +52,29 @@ private func doubleValue(_ value: Any?) -> Double? {
 // MARK: - GitHub Copilot Quota Fetcher
 
 public final class GitHubCopilotQuotaFetcher {
-    private let cacheLock = NSLock()
-    private var cachedKeychainToken: String?
-    private var keychainAccessDenied: Bool = false
-    private let keychainReader: (String) -> KeychainLookupResult
+    public static let keychainService = "gh:github.com"
 
-    public init(keychainReader: ((String) -> KeychainLookupResult)? = nil) {
-        self.keychainReader = keychainReader ?? { service in
-            ProviderCredentialStore.readGenericKeychainPasswordDetailed(service: service)
+    private let keychainCache = SecureTokenCache<String>()
+    /// (service, interactive) -> result. Defaults to the prompt-free `/usr/bin/security` reader.
+    private let keychainReader: (String, Bool) -> KeychainLookupResult
+
+    public init(keychainReader: ((String, Bool) -> KeychainLookupResult)? = nil) {
+        self.keychainReader = keychainReader ?? { service, interactive in
+            SilentKeychainReader.read(service: service, interactive: interactive)
         }
     }
 
     public func clearKeychainDenial() {
-        cacheLock.lock()
-        keychainAccessDenied = false
-        cacheLock.unlock()
+        keychainCache.clearDenial()
     }
 
     public func invalidateCachedKeychainToken() {
-        cacheLock.lock()
-        cachedKeychainToken = nil
-        keychainAccessDenied = false
-        cacheLock.unlock()
+        keychainCache.invalidate()
     }
 
+    /// Never touches the Keychain: env, stored key, files, or the value already cached in memory.
     public func credentialFingerprint() -> String? {
-        guard let token = discoverAccessTokenDetailed(allowKeychainPrompt: false).token else { return nil }
+        guard let token = discoverAccessTokenDetailed(allowKeychainRead: false).token else { return nil }
         return expandedProviderFingerprint("copilot:\(token)")
     }
 
@@ -86,74 +83,83 @@ public final class GitHubCopilotQuotaFetcher {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String? {
         discoverAccessTokenDetailed(
-            allowKeychainPrompt: true,
+            allowKeychainRead: true,
             env: env,
             homeDirectory: homeDirectory
         ).token
     }
 
-    public func discoverAccessTokenDetailed(
-        allowKeychainPrompt: Bool,
-        env: [String: String] = ProcessInfo.processInfo.environment,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> (token: String?, denied: Bool) {
+    public static func discoverTokenFromFiles(
+        env: [String: String],
+        homeDirectory: URL,
+        storedKey: () -> String? = { ProviderCredentialStore.loadKey(for: .githubCopilot) }
+    ) -> String? {
         for key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
             if let val = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty {
-                return (val, false)
+                return val
             }
         }
-        if let stored = ProviderCredentialStore.loadKey(for: .githubCopilot) {
-            return (stored, false)
+        if let stored = storedKey() {
+            return stored
         }
 
-        // GitHub CLI (~/.config/gh/hosts.yml)
-        let ghHostsURL = homeDirectory.appendingPathComponent(".config/gh/hosts.yml")
-        if let raw = try? String(contentsOf: ghHostsURL, encoding: .utf8),
-           let token = Self.parseGhHostsYAML(raw) {
-            return (token, false)
+        // GitHub CLI hosts.yml (insecure-storage mode / older gh)
+        var ghDirs: [URL] = []
+        if let dir = env["GH_CONFIG_DIR"], !dir.isEmpty {
+            ghDirs.append(URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true))
+        }
+        if let xdg = env["XDG_CONFIG_HOME"], !xdg.isEmpty {
+            ghDirs.append(URL(fileURLWithPath: xdg, isDirectory: true).appendingPathComponent("gh", isDirectory: true))
+        }
+        ghDirs.append(homeDirectory.appendingPathComponent(".config/gh", isDirectory: true))
+        for dir in ghDirs {
+            if let raw = try? String(contentsOf: dir.appendingPathComponent("hosts.yml"), encoding: .utf8),
+               let token = parseGhHostsYAML(raw) {
+                return token
+            }
         }
 
-        // VS Code / Neovim Copilot hosts.json / apps.json (check before Keychain to avoid prompt)
+        // VS Code / Neovim Copilot hosts.json / apps.json
         for filename in ["hosts.json", "apps.json"] {
             let url = homeDirectory.appendingPathComponent(".config/github-copilot/\(filename)")
             if let raw = try? String(contentsOf: url, encoding: .utf8),
-               let token = Self.parseCopilotHostsJSON(raw) {
-                return (token, false)
+               let token = parseCopilotHostsJSON(raw) {
+                return token
             }
         }
+        return nil
+    }
 
-        cacheLock.lock()
-        if let cached = cachedKeychainToken {
-            cacheLock.unlock()
-            return (cached, false)
+    public func discoverAccessTokenDetailed(
+        allowKeychainRead: Bool,
+        userInitiated: Bool = false,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        storedKey: () -> String? = { ProviderCredentialStore.loadKey(for: .githubCopilot) }
+    ) -> ProviderCredentialDiscovery {
+        if let token = Self.discoverTokenFromFiles(env: env, homeDirectory: homeDirectory, storedKey: storedKey) {
+            return ProviderCredentialDiscovery(token: token, denied: false)
         }
-        if !allowKeychainPrompt {
-            let denied = keychainAccessDenied
-            cacheLock.unlock()
-            return (nil, denied)
-        }
-        if keychainAccessDenied {
-            cacheLock.unlock()
-            return (nil, true)
-        }
-        cacheLock.unlock()
 
-        // GitHub CLI macOS Keychain fallback (at most once per session)
-        switch keychainReader("gh:github.com") {
-        case .found(let kcToken):
-            cacheLock.lock()
-            cachedKeychainToken = kcToken
-            keychainAccessDenied = false
-            cacheLock.unlock()
-            return (kcToken, false)
-        case .denied:
-            cacheLock.lock()
-            keychainAccessDenied = true
-            cacheLock.unlock()
-            return (nil, true)
-        case .notFound:
-            return (nil, false)
+        guard allowKeychainRead else {
+            let cached = keychainCache.peek()
+            return ProviderCredentialDiscovery(token: cached, denied: cached == nil && keychainCache.isDenied)
         }
+
+        // GitHub CLI Keychain item (go-keyring), read silently via /usr/bin/security
+        let reader = keychainReader
+        let resolved = keychainCache.resolve(interactive: userInitiated) { interactive -> SecureTokenCache<String>.ReadOutcome in
+            switch reader(Self.keychainService, interactive) {
+            case .found(let raw):
+                let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return token.isEmpty ? .invalid : .found(token)
+            case .denied:
+                return .denied
+            case .notFound:
+                return .notFound
+            }
+        }
+        return ProviderCredentialDiscovery(token: resolved.value, denied: resolved.denied)
     }
 
     public static func parseGhHostsYAML(_ raw: String) -> String? {
@@ -190,9 +196,12 @@ public final class GitHubCopilotQuotaFetcher {
         return nil
     }
 
-    public func fetchLiveQuota() async -> ExternalProviderFetchResult {
-        let discovery = discoverAccessTokenDetailed(allowKeychainPrompt: true)
-        if discovery.denied {
+    public func fetchLiveQuota(userInitiated: Bool = false) async -> ExternalProviderFetchResult {
+        if userInitiated {
+            keychainCache.clearDenial()
+        }
+        let discovery = discoverAccessTokenDetailed(allowKeychainRead: true, userInitiated: userInitiated)
+        if discovery.token == nil && discovery.denied {
             return ExternalProviderFetchResult(
                 groups: [],
                 status: ProviderStatusInfo(

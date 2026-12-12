@@ -1051,9 +1051,13 @@ public final class UsageViewModel: ObservableObject {
                 append(".gemini/antigravity-ide/daemon", triggersExternalRefresh: false)
                 append(".gemini/antigravity-cli/daemon", triggersExternalRefresh: false)
             case .claudeCode:
-                append(".claude", triggersExternalRefresh: true)
+                // Claude Code appends to ~/.claude/history.jsonl on every prompt; those writes must not
+                // force an API/Keychain refresh. Login changes are caught by the credential fingerprint.
+                append(".claude", triggersExternalRefresh: false)
             case .codex:
-                append(".codex", triggersExternalRefresh: true)
+                // Codex appends to ~/.codex/history.jsonl on every prompt; login changes are caught by
+                // the auth.json credential fingerprint, so these writes must not force an API refresh.
+                append(".codex", triggersExternalRefresh: false)
             case .githubCopilot:
                 append(".config/gh", triggersExternalRefresh: true)
                 append(".config/github-copilot", triggersExternalRefresh: true)
@@ -1130,6 +1134,7 @@ public final class UsageViewModel: ObservableObject {
             isManualRefreshing = true
             claudeFetcher.clearKeychainDenial()
             copilotFetcher.clearKeychainDenial()
+            ProviderCredentialStore.clearDeniedKeys()
             if accountSwitcherEnabled {
                 accountCredentialStore.clearKeychainDenial()
             }
@@ -1192,7 +1197,7 @@ public final class UsageViewModel: ObservableObject {
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await claudeFetcher.fetchLiveQuota()
+            let res = await claudeFetcher.fetchLiveQuota(userInitiated: userInitiated)
             return (res, currentFingerprint, false)
         }
 
@@ -1228,7 +1233,7 @@ public final class UsageViewModel: ObservableObject {
             if !forceExternal && !credentialsChanged, let cached, now < cached.nextAllowedAt {
                 return (ExternalProviderFetchResult(groups: cached.groups, status: cached.status), currentFingerprint, true)
             }
-            let res = await copilotFetcher.fetchLiveQuota()
+            let res = await copilotFetcher.fetchLiveQuota(userInitiated: userInitiated)
             return (res, currentFingerprint, false)
         }
 

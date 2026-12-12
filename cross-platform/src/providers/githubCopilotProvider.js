@@ -5,10 +5,10 @@ const path = require("node:path");
 const os = require("node:os");
 const https = require("node:https");
 const crypto = require("node:crypto");
-const { execFileSync } = require("node:child_process");
 const { formatResetDuration } = require("../quotaFetcher");
 const { clampFraction, makeProviderResult } = require("./types");
 const { loadProviderSecret } = require("./providerSecrets");
+const { SecureTokenCache, readDarwinKeychainSecret, readGhAuthToken } = require("./silentCredentials");
 
 function parseGhHostsYaml(raw) {
   if (!raw || typeof raw !== "string") return null;
@@ -46,30 +46,42 @@ function parseCopilotHostsJson(raw) {
   return null;
 }
 
-let cachedCopilotKeychainToken = null;
-let copilotKeychainDenied = false;
+const COPILOT_KEYCHAIN_SERVICE = "gh:github.com";
+const copilotSecureStoreCache = new SecureTokenCache();
 
-function discoverCopilotToken(
+function clearCopilotKeychainDenial() {
+  copilotSecureStoreCache.clearDenial();
+}
+
+function resetCopilotSecureStoreCache() {
+  copilotSecureStoreCache.reset();
+}
+
+function getGhConfigDirs(env = process.env, homeDir = os.homedir()) {
+  const dirs = [];
+  if (env.GH_CONFIG_DIR) dirs.push(env.GH_CONFIG_DIR);
+  if (env.XDG_CONFIG_HOME) dirs.push(path.join(env.XDG_CONFIG_HOME, "gh"));
+  dirs.push(path.join(homeDir, ".config", "gh"));
+  if (env.APPDATA) dirs.push(path.join(env.APPDATA, "GitHub CLI"));
+  return [...new Set(dirs)];
+}
+
+/** Env vars, the in-app stored key and plain config files. Never prompts. */
+function discoverCopilotTokenFromFiles(
   env = process.env,
   homeDir = os.homedir(),
-  platform = process.platform,
-  options = { allowKeychain: true }
+  loadStoredSecret = () => loadProviderSecret("github-copilot")
 ) {
-  const allowKeychain = options?.allowKeychain !== false;
-
   for (const key of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
     if (env[key] && String(env[key]).trim()) {
       return String(env[key]).trim();
     }
   }
-  const stored = loadProviderSecret("github-copilot");
+  const stored = loadStoredSecret();
   if (stored) return stored;
 
-  const ghPaths = [path.join(homeDir, ".config", "gh", "hosts.yml")];
-  if (env.APPDATA) {
-    ghPaths.push(path.join(env.APPDATA, "GitHub CLI", "hosts.yml"));
-  }
-  for (const p of ghPaths) {
+  for (const dir of getGhConfigDirs(env, homeDir)) {
+    const p = path.join(dir, "hosts.yml");
     try {
       if (fs.existsSync(p)) {
         const tok = parseGhHostsYaml(fs.readFileSync(p, "utf8"));
@@ -80,11 +92,11 @@ function discoverCopilotToken(
     }
   }
 
-  const copilotConfigDirs = [path.join(homeDir, ".config", "github-copilot")];
-  if (env.LOCALAPPDATA) {
-    copilotConfigDirs.push(path.join(env.LOCALAPPDATA, "github-copilot"));
-  }
-  for (const dir of copilotConfigDirs) {
+  const copilotConfigDirs = [];
+  if (env.XDG_CONFIG_HOME) copilotConfigDirs.push(path.join(env.XDG_CONFIG_HOME, "github-copilot"));
+  copilotConfigDirs.push(path.join(homeDir, ".config", "github-copilot"));
+  if (env.LOCALAPPDATA) copilotConfigDirs.push(path.join(env.LOCALAPPDATA, "github-copilot"));
+  for (const dir of [...new Set(copilotConfigDirs)]) {
     for (const file of ["hosts.json", "apps.json"]) {
       const fp = path.join(dir, file);
       try {
@@ -97,28 +109,40 @@ function discoverCopilotToken(
       }
     }
   }
-
-  if (platform === "darwin") {
-    if (cachedCopilotKeychainToken) return cachedCopilotKeychainToken;
-    if (!allowKeychain || copilotKeychainDenied) return null;
-
-    try {
-      const secret = execFileSync(
-        "/usr/bin/security",
-        ["find-generic-password", "-s", "gh:github.com", "-w"],
-        { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "ignore"] }
-      ).trim();
-      if (secret) {
-        cachedCopilotKeychainToken = secret;
-        copilotKeychainDenied = false;
-        return secret;
-      }
-    } catch {
-      copilotKeychainDenied = true;
-    }
-  }
-
   return null;
+}
+
+/**
+ * Synchronous, side-effect-free lookup (fingerprints): files, else the secure-store value
+ * already cached in memory. Never spawns gh / security.
+ */
+function discoverCopilotToken(env = process.env, homeDir = os.homedir()) {
+  return discoverCopilotTokenFromFiles(env, homeDir) || copilotSecureStoreCache.peek();
+}
+
+/** Default secure-store reader: macOS Keychain via /usr/bin/security, then `gh auth token` everywhere. */
+async function readCopilotSecureStore(o, platform, env, homeDir) {
+  if (platform === "darwin") {
+    const res = await readDarwinKeychainSecret(COPILOT_KEYCHAIN_SERVICE, o);
+    if (res.status !== "notFound") return res;
+  }
+  return readGhAuthToken({ ...o, platform, env, homeDir });
+}
+
+async function resolveCopilotToken(options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const homeDir = options.homeDir || os.homedir();
+  const fromFiles = discoverCopilotTokenFromFiles(env, homeDir, options.loadStoredSecret);
+  if (fromFiles) return { token: fromFiles, denied: false };
+
+  const read = options.readSecureStore || ((o) => readCopilotSecureStore(o, platform, env, homeDir));
+  const { value, denied } = await copilotSecureStoreCache.resolve({
+    read,
+    interactive: Boolean(options.interactive),
+    now: typeof options.now === "number" ? options.now : Date.now(),
+  });
+  return { token: value, denied };
 }
 
 function parseCopilotUsageResponse(rawJson, nowMs = Date.now()) {
@@ -270,8 +294,17 @@ function requestCopilotUser(token) {
   });
 }
 
-async function fetchGitHubCopilotProvider() {
-  const token = discoverCopilotToken();
+async function fetchGitHubCopilotProvider(options = {}) {
+  const userInitiated = Boolean(options.userInitiated);
+  if (userInitiated) clearCopilotKeychainDenial();
+  const { token, denied } = await resolveCopilotToken({ interactive: userInitiated });
+  if (!token && denied) {
+    return makeProviderResult("github-copilot", {
+      status: "auth_required",
+      message: "Credential store access denied — click Refresh or add token in Settings",
+      retryAfterMs: 3_600_000,
+    });
+  }
   if (!token) {
     return makeProviderResult("github-copilot", {
       status: "auth_required",
@@ -281,8 +314,7 @@ async function fetchGitHubCopilotProvider() {
 
   const res = await requestCopilotUser(token);
   if (res.statusCode === 401 || res.statusCode === 403) {
-    cachedCopilotKeychainToken = null;
-    copilotKeychainDenied = false;
+    copilotSecureStoreCache.invalidate();
     return makeProviderResult("github-copilot", {
       status: "auth_required",
       message: 'Copilot token unauthorized — re-run "gh auth login"',
@@ -325,7 +357,7 @@ async function fetchGitHubCopilotProvider() {
 }
 
 function getCopilotCredentialFingerprint() {
-  const token = discoverCopilotToken(process.env, os.homedir(), process.platform, { allowKeychain: false });
+  const token = discoverCopilotToken(process.env, os.homedir());
   if (!token) return null;
   return crypto.createHash("sha256").update(`copilot:${token}`).digest("hex").slice(0, 24);
 }
@@ -334,6 +366,11 @@ module.exports = {
   parseGhHostsYaml,
   parseCopilotHostsJson,
   discoverCopilotToken,
+  discoverCopilotTokenFromFiles,
+  resolveCopilotToken,
+  clearCopilotKeychainDenial,
+  resetCopilotSecureStoreCache,
+  getGhConfigDirs,
   parseCopilotUsageResponse,
   fetchGitHubCopilotProvider,
   getCopilotCredentialFingerprint,

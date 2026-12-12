@@ -115,34 +115,66 @@ public struct ExternalProviderFetchResult {
 
 // MARK: - Claude Code Quota Fetcher
 
-public final class ClaudeCodeQuotaFetcher {
-    private let cacheLock = NSLock()
-    private var cachedKeychainToken: String?
-    private var keychainAccessDenied: Bool = false
-    private let keychainReader: (String) -> KeychainLookupResult
+public struct ClaudeOAuthCredential: Equatable {
+    public let accessToken: String
+    public let expiresAt: Date?
 
-    public init(keychainReader: ((String) -> KeychainLookupResult)? = nil) {
-        self.keychainReader = keychainReader ?? { service in
-            ProviderCredentialStore.readGenericKeychainPasswordDetailed(service: service)
+    public init(accessToken: String, expiresAt: Date?) {
+        self.accessToken = accessToken
+        self.expiresAt = expiresAt
+    }
+
+    /// Treats a token as expired one minute early so we never send one that dies in flight.
+    public func isFresh(at now: Date) -> Bool {
+        guard let expiresAt else { return true }
+        return expiresAt.timeIntervalSince(now) > 60
+    }
+}
+
+public struct ProviderCredentialDiscovery: Equatable {
+    public let token: String?
+    public let denied: Bool
+    public let expired: Bool
+
+    public init(token: String?, denied: Bool, expired: Bool = false) {
+        self.token = token
+        self.denied = denied
+        self.expired = expired
+    }
+}
+
+public final class ClaudeCodeQuotaFetcher {
+    public static let keychainService = "Claude Code-credentials"
+
+    private let keychainCache = SecureTokenCache<ClaudeOAuthCredential>()
+    /// (service, interactive) -> result. Defaults to the prompt-free `/usr/bin/security` reader.
+    private let keychainReader: (String, Bool) -> KeychainLookupResult
+    private let now: () -> Date
+
+    public init(
+        keychainReader: ((String, Bool) -> KeychainLookupResult)? = nil,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.keychainReader = keychainReader ?? { service, interactive in
+            SilentKeychainReader.read(service: service, interactive: interactive)
         }
+        self.now = now
     }
 
     public func clearKeychainDenial() {
-        cacheLock.lock()
-        keychainAccessDenied = false
-        cacheLock.unlock()
+        keychainCache.clearDenial()
     }
 
     public func invalidateCachedKeychainToken() {
-        cacheLock.lock()
-        cachedKeychainToken = nil
-        keychainAccessDenied = false
-        cacheLock.unlock()
+        keychainCache.invalidate()
     }
 
-    public func fetchLiveQuota() async -> ExternalProviderFetchResult {
-        let discovery = discoverAccessTokenDetailed(allowKeychainPrompt: true)
-        if discovery.denied {
+    public func fetchLiveQuota(userInitiated: Bool = false) async -> ExternalProviderFetchResult {
+        if userInitiated {
+            keychainCache.clearDenial()
+        }
+        let discovery = discoverAccessTokenDetailed(allowKeychainRead: true, userInitiated: userInitiated)
+        if discovery.token == nil && discovery.denied {
             return ExternalProviderFetchResult(
                 groups: [],
                 status: ProviderStatusInfo(
@@ -161,6 +193,18 @@ public final class ClaudeCodeQuotaFetcher {
                     state: .authRequired,
                     message: "Not signed in — run \"claude /login\""
                 )
+            )
+        }
+        if discovery.expired {
+            // Claude Code renews the token itself; calling the API with it would only 401.
+            return ExternalProviderFetchResult(
+                groups: [],
+                status: ProviderStatusInfo(
+                    providerId: .claudeCode,
+                    state: .authRequired,
+                    message: "Claude token expired — open Claude Code to renew it"
+                ),
+                retryAfterSeconds: 120
             )
         }
 
@@ -238,67 +282,100 @@ public final class ClaudeCodeQuotaFetcher {
         }
     }
 
+    /// Never touches the Keychain: uses the credential file or the value already cached in memory.
     public func credentialFingerprint() -> String? {
-        guard let token = discoverAccessTokenDetailed(allowKeychainPrompt: false).token else { return nil }
+        guard let token = discoverAccessTokenDetailed(allowKeychainRead: false).token else { return nil }
         return sha256Fingerprint("claude:\(token)")
     }
 
     public func discoverAccessToken() -> String? {
-        discoverAccessTokenDetailed(allowKeychainPrompt: true).token
+        discoverAccessTokenDetailed(allowKeychainRead: true).token
     }
 
+    public static func credentialFileURLs(
+        homeDirectory: URL,
+        env: [String: String]
+    ) -> [URL] {
+        var dirs: [URL] = []
+        if let configDir = env["CLAUDE_CONFIG_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !configDir.isEmpty {
+            dirs.append(URL(fileURLWithPath: (configDir as NSString).expandingTildeInPath, isDirectory: true))
+        }
+        dirs.append(homeDirectory.appendingPathComponent(".claude", isDirectory: true))
+        return dirs.flatMap { dir in
+            [dir.appendingPathComponent(".credentials.json"), dir.appendingPathComponent("credentials.json")]
+        }
+    }
+
+    /// - Parameter allowKeychainRead: `false` for hot paths (fingerprints) — only files + memory cache.
+    /// - Parameter userInitiated: lets a previously denied read be retried with a longer timeout.
     public func discoverAccessTokenDetailed(
-        allowKeychainPrompt: Bool,
+        allowKeychainRead: Bool,
+        userInitiated: Bool = false,
+        env: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> (token: String?, denied: Bool) {
-        // 1. Prefer silent local credential files first (zero Keychain prompt)
-        let paths = [
-            homeDirectory.appendingPathComponent(".claude/.credentials.json"),
-            homeDirectory.appendingPathComponent(".claude/credentials.json")
-        ]
-        for path in paths {
+    ) -> ProviderCredentialDiscovery {
+        let currentDate = now()
+
+        // 1. Plain credential files (Linux-style installs, CLAUDE_CONFIG_DIR): zero Keychain access
+        for path in Self.credentialFileURLs(homeDirectory: homeDirectory, env: env) {
             if let raw = try? String(contentsOf: path, encoding: .utf8),
-               let token = Self.parseAccessToken(from: raw) {
-                return (token, false)
+               let credential = Self.parseCredential(from: raw) {
+                return ProviderCredentialDiscovery(
+                    token: credential.accessToken,
+                    denied: false,
+                    expired: !credential.isFresh(at: currentDate)
+                )
             }
         }
 
-        // 2. Return cached Keychain token if already unlocked in this session
-        cacheLock.lock()
-        if let cached = cachedKeychainToken {
-            cacheLock.unlock()
-            return (cached, false)
+        // 2. Hot path: memory cache only
+        guard allowKeychainRead else {
+            let cached = keychainCache.peek()
+            return ProviderCredentialDiscovery(
+                token: cached?.accessToken,
+                denied: cached == nil && keychainCache.isDenied,
+                expired: cached.map { !$0.isFresh(at: currentDate) } ?? false
+            )
         }
-        if !allowKeychainPrompt {
-            let denied = keychainAccessDenied
-            cacheLock.unlock()
-            return (nil, denied)
-        }
-        if keychainAccessDenied {
-            cacheLock.unlock()
-            return (nil, true)
-        }
-        cacheLock.unlock()
 
-        // 3. Query macOS Keychain at most once per session
-        switch keychainReader("Claude Code-credentials") {
-        case .found(let keychainRaw):
-            if let token = Self.parseAccessToken(from: keychainRaw) {
-                cacheLock.lock()
-                cachedKeychainToken = token
-                keychainAccessDenied = false
-                cacheLock.unlock()
-                return (token, false)
+        // 3. Silent, rate-limited Keychain read via /usr/bin/security
+        let reader = keychainReader
+        let resolved = keychainCache.resolve(
+            interactive: userInitiated,
+            now: currentDate,
+            isFresh: { credential, date in credential.isFresh(at: date) }
+        ) { interactive -> SecureTokenCache<ClaudeOAuthCredential>.ReadOutcome in
+            switch reader(Self.keychainService, interactive) {
+            case .found(let raw):
+                guard let credential = Self.parseCredential(from: raw) else { return .invalid }
+                return .found(credential)
+            case .denied:
+                return .denied
+            case .notFound:
+                return .notFound
             }
-            return (nil, false)
-        case .denied:
-            cacheLock.lock()
-            keychainAccessDenied = true
-            cacheLock.unlock()
-            return (nil, true)
-        case .notFound:
-            return (nil, false)
         }
+        return ProviderCredentialDiscovery(
+            token: resolved.value?.accessToken,
+            denied: resolved.denied,
+            expired: resolved.value.map { !$0.isFresh(at: currentDate) } ?? false
+        )
+    }
+
+    public static func parseCredential(from raw: String) -> ClaudeOAuthCredential? {
+        guard let token = parseAccessToken(from: raw) else { return nil }
+        var expiresAt: Date?
+        if let data = raw.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let oauth = (json["claudeAiOauth"] as? [String: Any])
+                ?? (json["oauth"] as? [String: Any])
+                ?? json
+            if let number = (oauth["expiresAt"] as? NSNumber)?.doubleValue, number > 0 {
+                // Claude Code stores epoch milliseconds; tolerate seconds.
+                expiresAt = Date(timeIntervalSince1970: number < 1e12 ? number : number / 1000)
+            }
+        }
+        return ClaudeOAuthCredential(accessToken: token, expiresAt: expiresAt)
     }
 
     public static func parseAccessToken(from raw: String) -> String? {

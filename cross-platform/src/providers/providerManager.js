@@ -87,7 +87,10 @@ class ProviderManager {
   }
 
   async refresh(enabledProviders = ["antigravity"], options = {}) {
-    const force = Boolean(options.force);
+    // userInitiated (Refresh button / tray) implies force and lets credential readers retry
+    // after a denial; background refreshes never surface an OS credential dialog.
+    const userInitiated = Boolean(options.userInitiated);
+    const force = Boolean(options.force) || userInitiated;
     const userPollMs =
       typeof options.userPollMs === "number" && options.userPollMs >= 5000
         ? options.userPollMs
@@ -122,7 +125,10 @@ class ProviderManager {
           return;
         }
 
-        const result = await fetcher({ forceRefresh: force || credentialsChanged || isLocal });
+        const result = await fetcher({
+          forceRefresh: force || credentialsChanged || isLocal,
+          userInitiated,
+        });
         const backoffMs =
           result.retryAfterMs && result.retryAfterMs > 0
             ? result.retryAfterMs

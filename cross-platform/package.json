@@ -5,7 +5,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node tests/quotaFetcher.test.js && node tests/quotaAlerts.test.js && node tests/v13Features.test.js && node tests/burnRateAndAnalytics.test.js && node tests/expandedProviders.test.js && node tests/themes.test.js && node tests/accountSwitcher.test.js && node tests/releaseStats.test.mjs && node tests/menuBarAndOrdering.test.js",
+    "test": "node tests/quotaFetcher.test.js && node tests/quotaAlerts.test.js && node tests/v13Features.test.js && node tests/burnRateAndAnalytics.test.js && node tests/expandedProviders.test.js && node tests/themes.test.js && node tests/accountSwitcher.test.js && node tests/releaseStats.test.mjs && node tests/menuBarAndOrdering.test.js && node tests/silentCredentials.test.js",
     "dist:win": "electron-builder --win --x64 --arm64",
     "dist:linux": "electron-builder --linux AppImage deb",
     "dist:mac": "electron-builder --mac dmg zip",
