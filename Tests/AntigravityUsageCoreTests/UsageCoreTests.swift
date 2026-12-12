@@ -896,7 +896,11 @@ final class UsageCoreTests: XCTestCase {
         // Enabling Gemini + Claude adds their directories with external refresh enabled
         let multi = UsageViewModel.watchedDirectoryRelativePaths(for: [.antigravity, .claudeCode, .gemini])
         let multiMap = Dictionary(uniqueKeysWithValues: multi.map { ($0.relativePath, $0.triggersExternalRefresh) })
-        XCTAssertEqual(multiMap[".claude"], true)
+        // ~/.claude is written on every Claude Code prompt; it must not force API/Keychain refreshes
+        XCTAssertEqual(multiMap[".claude"], false)
+
+        let codexMap = Dictionary(uniqueKeysWithValues: UsageViewModel.watchedDirectoryRelativePaths(for: [.codex]).map { ($0.relativePath, $0.triggersExternalRefresh) })
+        XCTAssertEqual(codexMap[".codex"], false)
         XCTAssertEqual(multiMap[".gemini"], true)
         XCTAssertEqual(multiMap[".gemini/antigravity/daemon"], false)
 
@@ -915,47 +919,166 @@ final class UsageCoreTests: XCTestCase {
         try fm.createDirectory(at: emptyHome, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: emptyHome) }
 
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
         var keychainReads = 0
+        var interactiveReads = 0
         var nextResult: KeychainLookupResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-cached-token"}}"#)
 
-        let fetcher = ClaudeCodeQuotaFetcher { _ in
+        let fetcher = ClaudeCodeQuotaFetcher(keychainReader: { service, interactive in
+            XCTAssertEqual(service, "Claude Code-credentials")
             keychainReads += 1
+            if interactive { interactiveReads += 1 }
             return nextResult
-        }
+        }, now: { clock })
+        let env: [String: String] = [:]
 
-        // 1. Background fingerprint check when uncached must NOT prompt Keychain
-        let fpBefore = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: false, homeDirectory: emptyHome)
+        // 1. Fingerprint path never reads the Keychain
+        let fpBefore = fetcher.discoverAccessTokenDetailed(allowKeychainRead: false, env: env, homeDirectory: emptyHome)
         XCTAssertNil(fpBefore.token)
         XCTAssertFalse(fpBefore.denied)
         XCTAssertEqual(keychainReads, 0)
 
-        // 2. First active discovery reads Keychain once and caches it
-        let first = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
+        // 2. First fetch-path discovery reads once (non-interactive) and caches
+        let first = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome)
         XCTAssertEqual(first.token, "sk-ant-oat01-cached-token")
-        XCTAssertFalse(first.denied)
+        XCTAssertEqual(keychainReads, 1)
+        XCTAssertEqual(interactiveReads, 0)
+
+        // 3. Many refreshes within the recheck window reuse memory (refresh loop != read loop)
+        for _ in 0..<50 {
+            clock.addTimeInterval(5)
+            XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome).token, "sk-ant-oat01-cached-token")
+            XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: false, env: env, homeDirectory: emptyHome).token, "sk-ant-oat01-cached-token")
+        }
         XCTAssertEqual(keychainReads, 1)
 
-        // 3. Subsequent active + fingerprint calls reuse memory cache (0 extra Keychain reads)
-        let second = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
-        let fpAfter = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: false, homeDirectory: emptyHome)
-        XCTAssertEqual(second.token, "sk-ant-oat01-cached-token")
-        XCTAssertEqual(fpAfter.token, "sk-ant-oat01-cached-token")
-        XCTAssertEqual(keychainReads, 1)
-
-        // 4. Invalidation (e.g. 401/403) + denial caches denial until clearKeychainDenial()
-        fetcher.invalidateCachedKeychainToken()
-        nextResult = .denied(-25293)
-        let denied1 = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
-        let denied2 = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
-        XCTAssertNil(denied1.token)
-        XCTAssertTrue(denied1.denied)
-        XCTAssertTrue(denied2.denied)
+        // 4. After the recheck window a silent re-read picks up a renewed token
+        clock.addTimeInterval(601)
+        nextResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-renewed"}}"#)
+        XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome).token, "sk-ant-oat01-renewed")
         XCTAssertEqual(keychainReads, 2)
 
-        fetcher.clearKeychainDenial()
-        nextResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-refreshed-token"}}"#)
-        let recovered = fetcher.discoverAccessTokenDetailed(allowKeychainPrompt: true, homeDirectory: emptyHome)
-        XCTAssertEqual(recovered.token, "sk-ant-oat01-refreshed-token")
+        // 5. Denial is sticky for background refreshes (no repeated dialogs)
+        fetcher.invalidateCachedKeychainToken()
+        clock.addTimeInterval(61)
+        nextResult = .denied(-25293)
+        let denied1 = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome)
         XCTAssertEqual(keychainReads, 3)
+        clock.addTimeInterval(3600)
+        let denied2 = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome)
+        XCTAssertEqual(keychainReads, 3)
+        // Still-valid cached token is served while the store is denied
+        XCTAssertEqual(denied1.token, "sk-ant-oat01-renewed")
+        XCTAssertEqual(denied2.token, "sk-ant-oat01-renewed")
+
+        // 6. Only a user-initiated refresh retries, with the interactive (long) timeout
+        nextResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-after-retry"}}"#)
+        fetcher.clearKeychainDenial()
+        let recovered = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, userInitiated: true, env: env, homeDirectory: emptyHome)
+        XCTAssertEqual(recovered.token, "sk-ant-oat01-after-retry")
+        XCTAssertEqual(keychainReads, 4)
+        XCTAssertEqual(interactiveReads, 1)
+    }
+
+    func testClaudeCodeDenialWithoutCachedTokenReportsDenied() throws {
+        let emptyHome = FileManager.default.temporaryDirectory.appendingPathComponent("orbithud-empty-\(UUID().uuidString)", isDirectory: true)
+        var reads = 0
+        let fetcher = ClaudeCodeQuotaFetcher(keychainReader: { _, _ in
+            reads += 1
+            return .denied(-128)
+        })
+        let a = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        let b = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        let fp = fetcher.discoverAccessTokenDetailed(allowKeychainRead: false, env: [:], homeDirectory: emptyHome)
+        XCTAssertNil(a.token)
+        XCTAssertTrue(a.denied)
+        XCTAssertTrue(b.denied)
+        XCTAssertTrue(fp.denied)
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testClaudeCodeExpiredTokenAndParseFailureAreRateLimited() throws {
+        let emptyHome = FileManager.default.temporaryDirectory.appendingPathComponent("orbithud-empty-\(UUID().uuidString)", isDirectory: true)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var reads = 0
+        let expiredMs = Int((clock.timeIntervalSince1970 - 10) * 1000)
+        var nextResult: KeychainLookupResult = .found("not-json")
+        let fetcher = ClaudeCodeQuotaFetcher(keychainReader: { _, _ in
+            reads += 1
+            return nextResult
+        }, now: { clock })
+
+        // Unparseable item: not cached as a token, but not re-read on every refresh either
+        XCTAssertNil(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome).token)
+        XCTAssertNil(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome).token)
+        XCTAssertEqual(reads, 1)
+
+        // Expired token is reported as expired (no API call), and re-checked at most once a minute
+        clock.addTimeInterval(61)
+        nextResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-old","expiresAt":\#(expiredMs)}}"#)
+        let expired = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        XCTAssertEqual(expired.token, "sk-old")
+        XCTAssertTrue(expired.expired)
+        _ = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        XCTAssertEqual(reads, 2)
+
+        // Once Claude Code renews it, the next allowed silent read picks it up
+        clock.addTimeInterval(61)
+        let futureMs = Int((clock.timeIntervalSince1970 + 3600) * 1000)
+        nextResult = .found(#"{"claudeAiOauth":{"accessToken":"sk-new","expiresAt":\#(futureMs)}}"#)
+        let renewed = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        XCTAssertEqual(renewed.token, "sk-new")
+        XCTAssertFalse(renewed.expired)
+        XCTAssertEqual(reads, 3)
+    }
+
+    func testClaudeCodeCredentialFileSkipsKeychainAndHonorsConfigDir() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("orbithud-home-\(UUID().uuidString)", isDirectory: true)
+        let configDir = home.appendingPathComponent("custom-claude", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        try #"{"claudeAiOauth":{"accessToken":"sk-file-token"}}"#.write(
+            to: configDir.appendingPathComponent(".credentials.json"), atomically: true, encoding: .utf8)
+
+        var reads = 0
+        let fetcher = ClaudeCodeQuotaFetcher(keychainReader: { _, _ in reads += 1; return .notFound })
+        let env = ["CLAUDE_CONFIG_DIR": configDir.path]
+        XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: home).token, "sk-file-token")
+        XCTAssertEqual(reads, 0)
+    }
+
+    func testCopilotKeychainReadIsSilentCachedAndDecoded() throws {
+        let emptyHome = FileManager.default.temporaryDirectory.appendingPathComponent("orbithud-empty-\(UUID().uuidString)", isDirectory: true)
+        var reads = 0
+        let fetcher = GitHubCopilotQuotaFetcher(keychainReader: { service, _ in
+            XCTAssertEqual(service, "gh:github.com")
+            reads += 1
+            return .found("gho_copilotToken123")
+        })
+        let noStoredKey: () -> String? = { nil }
+
+        XCTAssertNil(fetcher.discoverAccessTokenDetailed(allowKeychainRead: false, env: [:], homeDirectory: emptyHome, storedKey: noStoredKey).token)
+        XCTAssertEqual(reads, 0)
+        for _ in 0..<20 {
+            XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome, storedKey: noStoredKey).token, "gho_copilotToken123")
+        }
+        XCTAssertEqual(reads, 1)
+
+        // Env token wins and never touches the Keychain
+        XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: ["GH_TOKEN": "env-token"], homeDirectory: emptyHome, storedKey: noStoredKey).token, "env-token")
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testSilentKeychainReaderDecodesHexAndGoKeyringOutput() {
+        let json = #"{"claudeAiOauth":{"accessToken":"sk-x"}}"#
+        let hex = json.utf8.map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(SilentKeychainReader.decodeOutput(hex + "\n"), json)
+        let goKeyring = "go-keyring-base64:" + Data("gho_abc".utf8).base64EncodedString()
+        XCTAssertEqual(SilentKeychainReader.decodeOutput(goKeyring), "gho_abc")
+        // A legacy 40-char hex GitHub token must stay literal
+        let legacyHexToken = String(repeating: "ab12", count: 10)
+        XCTAssertEqual(SilentKeychainReader.decodeOutput(legacyHexToken), legacyHexToken)
+        XCTAssertNil(SilentKeychainReader.decodeOutput("  \n"))
     }
 }

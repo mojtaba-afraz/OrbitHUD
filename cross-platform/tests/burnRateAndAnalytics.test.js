@@ -143,7 +143,12 @@ const { getWatchedDirsForProviders } = require("../src/watchedPaths");
   });
   const claudeEntry = multi.find((e) => e.dir.endsWith(`${path.sep}.claude`));
   const geminiEntry = multi.find((e) => e.dir.endsWith(`${path.sep}.gemini`));
-  assert.ok(claudeEntry && claudeEntry.triggersExternalRefresh === true);
+  // ~/.claude is written on every Claude Code prompt; it must not force API/credential refreshes
+  assert.ok(claudeEntry && claudeEntry.triggersExternalRefresh === false);
+  const codexEntries = getWatchedDirsForProviders(["codex"], { home: "/tmp/test-home", env: {}, platform: "linux" });
+  assert.ok(codexEntries.length === 1 && codexEntries[0].triggersExternalRefresh === false);
+  const codexCustom = getWatchedDirsForProviders(["codex"], { home: "/tmp/test-home", env: { CODEX_HOME: "/tmp/cx" }, platform: "win32" });
+  assert.ok(codexCustom[0].dir === path.normalize("/tmp/cx") && codexCustom[0].triggersExternalRefresh === false);
   assert.ok(geminiEntry && geminiEntry.triggersExternalRefresh === true);
   console.log("  ✓ Scoped FileSystem watcher path filtering passed");
 }

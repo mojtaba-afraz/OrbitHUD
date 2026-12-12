@@ -112,6 +112,7 @@ let updateCheckTimer = null;
 let isRefreshingQuota = false;
 let pendingQuotaRefresh = false;
 let pendingQuotaForce = false;
+let pendingQuotaUserInitiated = false;
 let consecutiveAgyDisconnects = 0;
 const fsWatchers = [];
 let watcherDebounceTimer = null;
@@ -1287,24 +1288,28 @@ function setupAuthAndDaemonWatchers() {
   }
 }
 
-async function refreshQuota(force = false) {
+async function refreshQuota(force = false, userInitiated = false) {
   if (isRefreshingQuota) {
     pendingQuotaRefresh = true;
     pendingQuotaForce = pendingQuotaForce || Boolean(force);
+    pendingQuotaUserInitiated = pendingQuotaUserInitiated || Boolean(userInitiated);
     return;
   }
   isRefreshingQuota = true;
 
   try {
     let nextForce = Boolean(force);
+    let nextUserInitiated = Boolean(userInitiated);
     do {
       pendingQuotaRefresh = false;
       pendingQuotaForce = false;
+      pendingQuotaUserInitiated = false;
 
       const prevCount = state.lastQuotaData?.groups?.length || 0;
       const prevStatusKey = JSON.stringify(state.lastQuotaData?.providerStatuses || {});
       const merged = await providerManager.refresh(state.enabledProviders, {
         force: nextForce,
+        userInitiated: nextUserInitiated,
         userPollMs: sanitizeRefreshIntervalSeconds(state.refreshIntervalSeconds) * 1000,
       });
       if (merged) {
@@ -1506,6 +1511,7 @@ async function refreshQuota(force = false) {
       updateTrayMenu();
 
       nextForce = pendingQuotaForce;
+      nextUserInitiated = pendingQuotaUserInitiated;
     } while (pendingQuotaRefresh);
   } finally {
     isRefreshingQuota = false;
@@ -1948,7 +1954,7 @@ function buildControlMenuTemplate() {
     },
     {
       label: "Refresh Usage Now",
-      click: () => refreshQuota(true),
+      click: () => refreshQuota(true, true),
     },
     ...(updateState.status === "available"
       ? [
@@ -2164,7 +2170,7 @@ ipcMain.handle("widget:set-provider-filter", (_event, filterId) => {
 });
 
 ipcMain.handle("widget:refresh", async () => {
-  await refreshQuota(true);
+  await refreshQuota(true, true);
   return state;
 });
 

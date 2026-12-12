@@ -35,10 +35,14 @@ function getWatchedDirsForProviders(enabledProviders = ["antigravity"], options 
     }
   }
   if (enabled.has("claude-code")) {
-    add(path.join(home, ".claude"), true);
+    // Claude Code appends to ~/.claude/history.jsonl etc. on every prompt. Those writes must not
+    // force an API/credential refresh; login changes are caught by the credential fingerprint.
+    add(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), false);
   }
   if (enabled.has("codex")) {
-    add(env.CODEX_HOME || path.join(home, ".codex"), true);
+    // Codex appends to history.jsonl on every prompt; auth.json changes are caught by the
+    // credential fingerprint, so these writes must not force an API refresh.
+    add(env.CODEX_HOME || path.join(home, ".codex"), false);
   }
   if (enabled.has("github-copilot")) {
     add(path.join(home, ".config", "gh"), true);
