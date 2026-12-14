@@ -5,6 +5,9 @@ public enum KeychainLookupResult: Equatable {
     case found(String)
     case notFound
     case denied(OSStatus)
+    /// The store could not answer right now (read timed out, keychain not ready yet at login).
+    /// Unlike `denied` this is never sticky: the next background poll simply tries again.
+    case unavailable
 }
 
 /// Secure macOS Keychain-backed store for optional user-entered provider API keys / session tokens.
@@ -47,6 +50,9 @@ public enum ProviderCredentialStore {
             cachedKeys.removeValue(forKey: provider)
             deniedProviders.insert(provider)
             return nil
+        case .unavailable:
+            resolvedProviders.remove(provider)
+            return cachedKeys[provider]
         }
     }
 

@@ -79,7 +79,8 @@ function exitError(code) {
       e.signal = "SIGTERM";
       return { error: e, stdout: "" };
     });
-    assert.strictEqual((await readDarwinKeychainSecret("svc", { exec: timedOut })).status, "denied");
+    // A timeout (busy securityd right after login) is transient, not a denial
+    assert.strictEqual((await readDarwinKeychainSecret("svc", { exec: timedOut })).status, "unavailable");
     console.log("  ✓ macOS /usr/bin/security reader passed");
   }
 
@@ -161,8 +162,8 @@ function exitError(code) {
     next = { status: "denied" };
     now += 61_000;
     let r = await cache.resolve({ read, now });
-    assert.deepStrictEqual(r, { value: "t2", denied: false });
-    now += 3_600_000;
+    assert.deepStrictEqual(r, { value: "t2", denied: false, pending: false });
+    now += 1_700_000;
     await cache.resolve({ read, now });
     assert.strictEqual(reads, 3);
 
@@ -188,7 +189,37 @@ function exitError(code) {
     // Denied with nothing cached reports denied
     const deniedCache = new SecureTokenCache();
     const d = await deniedCache.resolve({ read: async () => ({ status: "denied" }), now: 1 });
-    assert.deepStrictEqual(d, { value: null, denied: true });
+    assert.deepStrictEqual(d, { value: null, denied: true, pending: false });
+
+    // A background denial is retried once its cooldown expires
+    let laterReads = 0;
+    let laterNext = { status: "denied" };
+    const laterRead = async () => {
+      laterReads++;
+      return laterNext;
+    };
+    const laterCache = new SecureTokenCache();
+    await laterCache.resolve({ read: laterRead, now: 1 });
+    assert.strictEqual((await laterCache.resolve({ read: laterRead, now: 1_800_000 })).denied, true);
+    assert.strictEqual(laterReads, 1);
+    laterNext = { status: "found", value: "later" };
+    assert.strictEqual((await laterCache.resolve({ read: laterRead, now: 1_800_001 })).value, "later");
+    assert.strictEqual(laterReads, 2);
+
+    // Store not ready at login: pending (not denied), retried on the next poll without user action
+    let bootReads = 0;
+    let bootNext = { status: "unavailable" };
+    const bootRead = async () => {
+      bootReads++;
+      return bootNext;
+    };
+    const bootCache = new SecureTokenCache();
+    assert.deepStrictEqual(await bootCache.resolve({ read: bootRead, now: 1 }), { value: null, denied: false, pending: true });
+    await bootCache.resolve({ read: bootRead, now: 30_000 });
+    assert.strictEqual(bootReads, 1);
+    bootNext = { status: "found", value: "after-boot" };
+    assert.deepStrictEqual(await bootCache.resolve({ read: bootRead, now: 61_000 }), { value: "after-boot", denied: false, pending: false });
+    assert.strictEqual(bootReads, 2);
     console.log("  ✓ SecureTokenCache rate limiting + denial semantics passed");
   }
 

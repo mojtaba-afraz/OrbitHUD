@@ -62,7 +62,7 @@ function decodeSecureStoreOutput(raw) {
 }
 
 /**
- * @returns {Promise<{status: "found"|"notFound"|"denied", value?: string}>}
+ * @returns {Promise<{status: "found"|"notFound"|"denied"|"unavailable", value?: string}>}
  */
 async function readDarwinKeychainSecret(service, options = {}) {
   const exec = options.exec || execFileAsync;
@@ -74,7 +74,10 @@ async function readDarwinKeychainSecret(service, options = {}) {
   );
   if (error) {
     if (error.code === SECURITY_ERR_ITEM_NOT_FOUND) return { status: "notFound" };
-    // Denied / cancelled / timed out: callers back off until the user explicitly retries.
+    // Killed by our timeout or could not start: right after login securityd is often too busy
+    // to answer in time. That is not a denial, so it must not stop background polling.
+    if (error.killed || error.signal || typeof error.code === "string") return { status: "unavailable" };
+    // Denied / cancelled: callers back off (see SecureTokenCache).
     return { status: "denied" };
   }
   const value = decodeSecureStoreOutput(stdout);
@@ -160,12 +163,15 @@ async function readGhAuthToken(options = {}) {
  *  - a fresh cached value is reused; it is silently re-read at most every `recheckMs`
  *    (picks up account switches / token refreshes done by the owning CLI)
  *  - misses and parse failures are retried at most every `minRetryMs`
- *  - a denial is sticky until the user explicitly retries (interactive) or clearDenial()
+ *  - a denial is sticky for background reads for `deniedRetryMs`, or until the user explicitly
+ *    retries (interactive) or clearDenial(); then one silent background read is tried again
+ *  - "unavailable" (timeout, store not ready) is never sticky: retried after `minRetryMs`
  */
 class SecureTokenCache {
-  constructor({ recheckMs = 10 * 60_000, minRetryMs = 60_000 } = {}) {
+  constructor({ recheckMs = 10 * 60_000, minRetryMs = 60_000, deniedRetryMs = 30 * 60_000 } = {}) {
     this.recheckMs = recheckMs;
     this.minRetryMs = minRetryMs;
+    this.deniedRetryMs = deniedRetryMs;
     this.reset();
   }
 
@@ -174,10 +180,12 @@ class SecureTokenCache {
     this.readAt = 0;
     this.lastAttemptAt = 0;
     this.denied = false;
+    this.deniedAt = 0;
   }
 
   clearDenial() {
     this.denied = false;
+    this.deniedAt = 0;
     this.lastAttemptAt = 0;
   }
 
@@ -193,16 +201,21 @@ class SecureTokenCache {
   /**
    * @param {{read: (o:{interactive:boolean}) => Promise<{status:string,value?:any}>, interactive?: boolean,
    *          now?: number, isFresh?: (value:any, now:number) => boolean}} params
-   * @returns {Promise<{value: any, denied: boolean}>}
+   * @returns {Promise<{value: any, denied: boolean, pending: boolean}>}
    */
   async resolve({ read, interactive = false, now = Date.now(), isFresh = () => true }) {
     const cachedUsable = this.value != null && isFresh(this.value, now);
-    const fallback = () => ({ value: cachedUsable ? this.value : null, denied: !cachedUsable && this.denied });
+    const fallback = () => ({
+      value: cachedUsable ? this.value : null,
+      denied: !cachedUsable && this.denied,
+      pending: false,
+    });
 
     if (cachedUsable && this.readAt > 0 && now - this.readAt < this.recheckMs) {
-      return { value: this.value, denied: false };
+      return { value: this.value, denied: false, pending: false };
     }
-    if (this.denied && !interactive) return fallback();
+    const denialExpired = now - this.deniedAt >= this.deniedRetryMs;
+    if (this.denied && !interactive && !denialExpired) return fallback();
     if (!interactive && this.lastAttemptAt > 0 && now - this.lastAttemptAt < this.minRetryMs) {
       return fallback();
     }
@@ -219,16 +232,21 @@ class SecureTokenCache {
       this.value = res.value;
       this.readAt = now;
       this.denied = false;
-      return { value: this.value, denied: false };
+      this.deniedAt = 0;
+      return { value: this.value, denied: false, pending: false };
     }
     if (res?.status === "denied") {
       this.denied = true;
+      this.deniedAt = now;
       return fallback();
+    }
+    if (res?.status === "unavailable") {
+      return { value: cachedUsable ? this.value : null, denied: false, pending: !cachedUsable };
     }
     // notFound / invalid: the item is gone or unreadable; drop any stale value.
     this.value = null;
     this.readAt = 0;
-    return { value: null, denied: false };
+    return { value: null, denied: false, pending: false };
   }
 }
 

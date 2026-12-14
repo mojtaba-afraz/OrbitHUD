@@ -157,9 +157,11 @@ public final class GitHubCopilotQuotaFetcher {
                 return .denied
             case .notFound:
                 return .notFound
+            case .unavailable:
+                return .unavailable
             }
         }
-        return ProviderCredentialDiscovery(token: resolved.value, denied: resolved.denied)
+        return ProviderCredentialDiscovery(token: resolved.value, denied: resolved.denied, pending: resolved.pending)
     }
 
     public static func parseGhHostsYAML(_ raw: String) -> String? {
@@ -201,6 +203,17 @@ public final class GitHubCopilotQuotaFetcher {
             keychainCache.clearDenial()
         }
         let discovery = discoverAccessTokenDetailed(allowKeychainRead: true, userInitiated: userInitiated)
+        if discovery.token == nil && discovery.pending {
+            return ExternalProviderFetchResult(
+                groups: [],
+                status: ProviderStatusInfo(
+                    providerId: .githubCopilot,
+                    state: .disconnected,
+                    message: "Waiting for Keychain…"
+                ),
+                retryAfterSeconds: 30
+            )
+        }
         if discovery.token == nil && discovery.denied {
             return ExternalProviderFetchResult(
                 groups: [],
@@ -209,7 +222,7 @@ public final class GitHubCopilotQuotaFetcher {
                     state: .authRequired,
                     message: "Keychain access denied — add token in Settings"
                 ),
-                retryAfterSeconds: 3600
+                retryAfterSeconds: 1800
             )
         }
         guard let token = discovery.token else {

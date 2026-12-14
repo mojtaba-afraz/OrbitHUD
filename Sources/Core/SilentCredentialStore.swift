@@ -27,7 +27,7 @@ public enum SilentKeychainReader {
         do {
             try process.run()
         } catch {
-            return .denied(errSecNotAvailable)
+            return .unavailable
         }
 
         let timeout = interactive ? interactiveTimeout : backgroundTimeout
@@ -39,8 +39,10 @@ public enum SilentKeychainReader {
         process.waitUntilExit()
         killer.cancel()
 
+        // Killed by our timeout: right after login securityd is often too busy to answer in time.
+        // That is not a denial, so it must not stop background polling.
         if process.terminationReason == .uncaughtSignal {
-            return .denied(errSecInteractionNotAllowed)
+            return .unavailable
         }
         switch process.terminationStatus {
         case 0:
@@ -99,13 +101,16 @@ public enum SilentKeychainReader {
 /// - A fresh cached value is reused and silently re-read at most every `recheckInterval`
 ///   (picks up account switches / token renewals done by the owning CLI).
 /// - Misses and parse failures are retried at most every `minRetryInterval`.
-/// - A denial is sticky until a user-initiated read or `clearDenial()`.
+/// - A denial is sticky for background reads for `deniedRetryInterval`, or until a user-initiated
+///   read or `clearDenial()`; then one silent background read is tried again.
+/// - `unavailable` (timeout, store not ready) is never sticky: retried after `minRetryInterval`.
 public final class SecureTokenCache<Value> {
     public enum ReadOutcome {
         case found(Value)
         case notFound
         case invalid
         case denied
+        case unavailable
     }
 
     private let stateLock = NSLock()
@@ -115,13 +120,20 @@ public final class SecureTokenCache<Value> {
     private var readAt: Date?
     private var lastAttemptAt: Date?
     private var denied = false
+    private var deniedAt: Date?
 
     public let recheckInterval: TimeInterval
     public let minRetryInterval: TimeInterval
+    public let deniedRetryInterval: TimeInterval
 
-    public init(recheckInterval: TimeInterval = 600, minRetryInterval: TimeInterval = 60) {
+    public init(
+        recheckInterval: TimeInterval = 600,
+        minRetryInterval: TimeInterval = 60,
+        deniedRetryInterval: TimeInterval = 1800
+    ) {
         self.recheckInterval = recheckInterval
         self.minRetryInterval = minRetryInterval
+        self.deniedRetryInterval = deniedRetryInterval
     }
 
     public func peek() -> Value? {
@@ -142,12 +154,14 @@ public final class SecureTokenCache<Value> {
         readAt = nil
         lastAttemptAt = nil
         denied = false
+        deniedAt = nil
         stateLock.unlock()
     }
 
     public func clearDenial() {
         stateLock.lock()
         denied = false
+        deniedAt = nil
         lastAttemptAt = nil
         stateLock.unlock()
     }
@@ -164,20 +178,21 @@ public final class SecureTokenCache<Value> {
         now: Date = Date(),
         isFresh: (Value, Date) -> Bool = { _, _ in true },
         read: (Bool) -> ReadOutcome
-    ) -> (value: Value?, denied: Bool) {
+    ) -> (value: Value?, denied: Bool, pending: Bool) {
         readLock.lock()
         defer { readLock.unlock() }
 
         stateLock.lock()
         let cached = value
         let cachedUsable = cached.map { isFresh($0, now) } ?? false
-        let fallback: (value: Value?, denied: Bool) = (cachedUsable ? cached : nil, !cachedUsable && denied)
+        let fallback: (value: Value?, denied: Bool, pending: Bool) = (cachedUsable ? cached : nil, !cachedUsable && denied, false)
 
         if cachedUsable, let readAt, now.timeIntervalSince(readAt) < recheckInterval {
             stateLock.unlock()
-            return (cached, false)
+            return (cached, false, false)
         }
-        if denied && !interactive {
+        let denialExpired = deniedAt.map { now.timeIntervalSince($0) >= deniedRetryInterval } ?? true
+        if denied && !interactive && !denialExpired {
             stateLock.unlock()
             return fallback
         }
@@ -197,14 +212,18 @@ public final class SecureTokenCache<Value> {
             value = newValue
             readAt = now
             denied = false
-            return (newValue, false)
+            deniedAt = nil
+            return (newValue, false, false)
         case .denied:
             denied = true
-            return (cachedUsable ? cached : nil, !cachedUsable)
+            deniedAt = now
+            return (cachedUsable ? cached : nil, !cachedUsable, false)
+        case .unavailable:
+            return (cachedUsable ? cached : nil, false, !cachedUsable)
         case .notFound, .invalid:
             value = nil
             readAt = nil
-            return (nil, false)
+            return (nil, false, false)
         }
     }
 }

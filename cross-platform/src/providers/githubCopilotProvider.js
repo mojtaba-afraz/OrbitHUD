@@ -137,12 +137,12 @@ async function resolveCopilotToken(options = {}) {
   if (fromFiles) return { token: fromFiles, denied: false };
 
   const read = options.readSecureStore || ((o) => readCopilotSecureStore(o, platform, env, homeDir));
-  const { value, denied } = await copilotSecureStoreCache.resolve({
+  const { value, denied, pending } = await copilotSecureStoreCache.resolve({
     read,
     interactive: Boolean(options.interactive),
     now: typeof options.now === "number" ? options.now : Date.now(),
   });
-  return { token: value, denied };
+  return pending ? { token: value, denied, pending } : { token: value, denied };
 }
 
 function parseCopilotUsageResponse(rawJson, nowMs = Date.now()) {
@@ -297,12 +297,19 @@ function requestCopilotUser(token) {
 async function fetchGitHubCopilotProvider(options = {}) {
   const userInitiated = Boolean(options.userInitiated);
   if (userInitiated) clearCopilotKeychainDenial();
-  const { token, denied } = await resolveCopilotToken({ interactive: userInitiated });
+  const { token, denied, pending } = await resolveCopilotToken({ interactive: userInitiated });
+  if (!token && pending) {
+    return makeProviderResult("github-copilot", {
+      status: "disconnected",
+      message: "Waiting for credential store…",
+      retryAfterMs: 30_000,
+    });
+  }
   if (!token && denied) {
     return makeProviderResult("github-copilot", {
       status: "auth_required",
       message: "Credential store access denied — click Refresh or add token in Settings",
-      retryAfterMs: 3_600_000,
+      retryAfterMs: 1_800_000,
     });
   }
   if (!token) {

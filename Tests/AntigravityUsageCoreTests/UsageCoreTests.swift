@@ -960,7 +960,7 @@ final class UsageCoreTests: XCTestCase {
         nextResult = .denied(-25293)
         let denied1 = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome)
         XCTAssertEqual(keychainReads, 3)
-        clock.addTimeInterval(3600)
+        clock.addTimeInterval(1700)
         let denied2 = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: env, homeDirectory: emptyHome)
         XCTAssertEqual(keychainReads, 3)
         // Still-valid cached token is served while the store is denied
@@ -974,6 +974,57 @@ final class UsageCoreTests: XCTestCase {
         XCTAssertEqual(recovered.token, "sk-ant-oat01-after-retry")
         XCTAssertEqual(keychainReads, 4)
         XCTAssertEqual(interactiveReads, 1)
+    }
+
+    func testClaudeCodeKeychainTimeoutAtLoginIsRetriedWithoutUserAction() throws {
+        let emptyHome = FileManager.default.temporaryDirectory.appendingPathComponent("orbithud-empty-\(UUID().uuidString)", isDirectory: true)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var reads = 0
+        var next: KeychainLookupResult = .unavailable
+        let fetcher = ClaudeCodeQuotaFetcher(keychainReader: { _, interactive in
+            XCTAssertFalse(interactive)
+            reads += 1
+            return next
+        }, now: { clock })
+
+        // Right after login the read times out: not a denial, reported as pending
+        let atBoot = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        XCTAssertNil(atBoot.token)
+        XCTAssertFalse(atBoot.denied)
+        XCTAssertTrue(atBoot.pending)
+        XCTAssertEqual(reads, 1)
+
+        // Retries are still rate limited
+        clock.addTimeInterval(30)
+        _ = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        XCTAssertEqual(reads, 1)
+
+        // The next background poll recovers on its own, no toggle or manual refresh needed
+        clock.addTimeInterval(31)
+        next = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-after-boot"}}"#)
+        let recovered = fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome)
+        XCTAssertEqual(recovered.token, "sk-ant-oat01-after-boot")
+        XCTAssertFalse(recovered.pending)
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testClaudeCodeBackgroundDenialIsRetriedAfterCooldown() throws {
+        let emptyHome = FileManager.default.temporaryDirectory.appendingPathComponent("orbithud-empty-\(UUID().uuidString)", isDirectory: true)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var reads = 0
+        var next: KeychainLookupResult = .denied(-25293)
+        let fetcher = ClaudeCodeQuotaFetcher(keychainReader: { _, _ in
+            reads += 1
+            return next
+        }, now: { clock })
+        XCTAssertTrue(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome).denied)
+        clock.addTimeInterval(1799)
+        XCTAssertTrue(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome).denied)
+        XCTAssertEqual(reads, 1)
+        clock.addTimeInterval(2)
+        next = .found(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-later"}}"#)
+        XCTAssertEqual(fetcher.discoverAccessTokenDetailed(allowKeychainRead: true, env: [:], homeDirectory: emptyHome).token, "sk-ant-oat01-later")
+        XCTAssertEqual(reads, 2)
     }
 
     func testClaudeCodeDenialWithoutCachedTokenReportsDenied() throws {

@@ -135,10 +135,13 @@ public struct ProviderCredentialDiscovery: Equatable {
     public let token: String?
     public let denied: Bool
     public let expired: Bool
+    /// The secure store did not answer yet (e.g. right after login); retry soon.
+    public let pending: Bool
 
-    public init(token: String?, denied: Bool, expired: Bool = false) {
+    public init(token: String?, denied: Bool, expired: Bool = false, pending: Bool = false) {
         self.token = token
         self.denied = denied
+        self.pending = pending
         self.expired = expired
     }
 }
@@ -174,6 +177,17 @@ public final class ClaudeCodeQuotaFetcher {
             keychainCache.clearDenial()
         }
         let discovery = discoverAccessTokenDetailed(allowKeychainRead: true, userInitiated: userInitiated)
+        if discovery.token == nil && discovery.pending {
+            return ExternalProviderFetchResult(
+                groups: [],
+                status: ProviderStatusInfo(
+                    providerId: .claudeCode,
+                    state: .disconnected,
+                    message: "Waiting for Keychain…"
+                ),
+                retryAfterSeconds: 30
+            )
+        }
         if discovery.token == nil && discovery.denied {
             return ExternalProviderFetchResult(
                 groups: [],
@@ -182,7 +196,7 @@ public final class ClaudeCodeQuotaFetcher {
                     state: .authRequired,
                     message: "Keychain access denied — click Refresh to retry"
                 ),
-                retryAfterSeconds: 3600
+                retryAfterSeconds: 1800
             )
         }
         guard let token = discovery.token else {
@@ -353,12 +367,15 @@ public final class ClaudeCodeQuotaFetcher {
                 return .denied
             case .notFound:
                 return .notFound
+            case .unavailable:
+                return .unavailable
             }
         }
         return ProviderCredentialDiscovery(
             token: resolved.value?.accessToken,
             denied: resolved.denied,
-            expired: resolved.value.map { !$0.isFresh(at: currentDate) } ?? false
+            expired: resolved.value.map { !$0.isFresh(at: currentDate) } ?? false,
+            pending: resolved.pending
         )
     }
 

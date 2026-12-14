@@ -113,7 +113,7 @@ async function resolveClaudeCredentials(options = {}) {
   if (fromFile) return { creds: fromFile, denied: false };
   if (platform !== "darwin") return { creds: null, denied: false };
 
-  const { value, denied } = await claudeKeychainCache.resolve({
+  const { value, denied, pending } = await claudeKeychainCache.resolve({
     interactive,
     now,
     isFresh: isClaudeCredentialFresh,
@@ -124,7 +124,7 @@ async function resolveClaudeCredentials(options = {}) {
       return parsed ? { status: "found", value: parsed } : { status: "invalid" };
     },
   });
-  return { creds: value, denied };
+  return pending ? { creds: value, denied, pending } : { creds: value, denied };
 }
 
 function buildBucket(id, window, entry, nowMs) {
@@ -292,13 +292,20 @@ function requestClaudeUsage(accessToken) {
 async function fetchClaudeCodeProvider(options = {}) {
   const userInitiated = Boolean(options.userInitiated);
   if (userInitiated) clearClaudeKeychainDenial();
-  const { creds, denied } = await resolveClaudeCredentials({ interactive: userInitiated });
+  const { creds, denied, pending } = await resolveClaudeCredentials({ interactive: userInitiated });
   if (!creds) {
+    if (pending) {
+      return makeProviderResult("claude-code", {
+        status: "disconnected",
+        message: "Waiting for Keychain…",
+        retryAfterMs: 30_000,
+      });
+    }
     if (denied) {
       return makeProviderResult("claude-code", {
         status: "auth_required",
         message: "Keychain access denied — click Refresh to retry",
-        retryAfterMs: 3_600_000,
+        retryAfterMs: 1_800_000,
       });
     }
     return makeProviderResult("claude-code", {
