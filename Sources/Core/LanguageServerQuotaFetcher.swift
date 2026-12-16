@@ -395,6 +395,16 @@ public final class LanguageServerQuotaFetcher: NSObject, URLSessionDelegate {
         connectionLock.unlock()
     }
 
+    /// Clears disk and in-memory connection caches and resets the process-scan throttle
+    /// so post-switch / post-restart verification immediately discovers the fresh Language Server.
+    public func resetCachedConnection() {
+        Self.clearCachedConnection()
+        connectionLock.lock()
+        lastWorkingConnection = nil
+        lastProcessScanAt = nil
+        connectionLock.unlock()
+    }
+
     private func currentConnectionCandidates() -> [(scheme: String, connection: LanguageServerConnection)] {
         var list: [(String, LanguageServerConnection)] = []
         connectionLock.lock()

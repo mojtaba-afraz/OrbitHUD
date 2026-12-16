@@ -785,21 +785,41 @@ function renderAccountHeaderAndBanner(acct, hideBanners) {
     accountBadgeBtn.classList.add("hidden");
   }
 
-  if (!hideBanners && acct && acct.enabled && acct.pendingRestartAction) {
-    const pending = acct.pendingRestartAction;
-    const busy = Boolean(acct.isRestarting);
+  if (!hideBanners && acct && acct.enabled && (acct.isSwitching || acct.isRestarting)) {
     smartSwitchBanner.classList.remove("hidden");
     smartSwitchBanner.innerHTML = bannerHtml({
       tone: "info",
       icon: ICONS.swap,
+      title: acct.isRestarting ? "Restarting Antigravity…" : "Switching account…",
+      message: acct.notice || "Applying credentials and verifying live session",
+      actions: "",
+    });
+  } else if (!hideBanners && acct && acct.enabled && acct.pendingRestartAction) {
+    const pending = acct.pendingRestartAction;
+    const busy = Boolean(acct.isRestarting);
+    smartSwitchBanner.classList.remove("hidden");
+    smartSwitchBanner.innerHTML = bannerHtml({
+      tone: "warning",
+      icon: ICONS.swap,
       title: pending.type === "switch" ? `Restart to activate ${pending.label}` : "Restart for the new Google sign-in",
       message:
-        pending.type === "switch"
+        acct.error ||
+        (pending.type === "switch"
           ? "Antigravity still holds the previous session"
-          : "Local session cleared safely (saved tokens kept)",
+          : "Local session cleared safely (saved tokens kept)"),
       actions: `<button id="btn-restart-agy-go" class="btn btn-primary" ${busy ? "disabled" : ""}>${busy ? "Restarting…" : "Restart"}</button>`,
     });
     on("btn-restart-agy-go", () => window.antigravityWidget.restartAntigravity?.());
+  } else if (!hideBanners && acct && acct.enabled && acct.error) {
+    smartSwitchBanner.classList.remove("hidden");
+    smartSwitchBanner.innerHTML = bannerHtml({
+      tone: "warning",
+      icon: ICONS.swap,
+      title: "Account switch failed",
+      message: acct.error,
+      actions: `<button id="btn-acct-err-dismiss" class="icon-btn" title="Dismiss">✕</button>`,
+    });
+    on("btn-acct-err-dismiss", () => window.antigravityWidget.clearAccountBanner?.());
   } else if (!hideBanners && acct && acct.enabled && acct.suggestedTarget) {
     const t = acct.suggestedTarget;
     smartSwitchBanner.classList.remove("hidden");

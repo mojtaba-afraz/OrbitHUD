@@ -754,4 +754,178 @@ final class AccountSwitcherTests: XCTestCase {
             ["expiring", "untouched", "bottleneck", "depleted_soon", "depleted_later", "relogin"]
         )
     }
+
+    func testVaultEmailMismatchGuardsAndLiveSwitchVerification() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = InMemoryMockCredentialStore()
+        let vault = AntigravityAccountVault(
+            credentialStore: store,
+            indexFileURL: dir.appendingPathComponent("accounts.json")
+        )
+
+        let credA = Data(#"{"token":{"access_token":"tok_a","refresh_token":"ref_a"},"id_token_email":"alice@example.com"}"#.utf8)
+        let credB = Data(#"{"token":{"access_token":"tok_b","refresh_token":"ref_b"},"id_token_email":"bob@example.com"}"#.utf8)
+
+        // 1. snapshotCurrentAccount must REJECT when live userStatus email != Keychain id_token_email
+        store.activeSession = credA
+        XCTAssertThrowsError(
+            try vault.snapshotCurrentAccount(
+                userStatus: AntigravityUserStatus(email: "bob@example.com", plan: "Pro")
+            )
+        ) { err in
+            XCTAssertEqual(
+                err as? AntigravityAccountError,
+                .sessionEmailMismatch(expected: "bob@example.com", actual: "alice@example.com")
+            )
+        }
+        XCTAssertTrue(vault.listProfiles().isEmpty)
+
+        // 2. Valid snapshots succeed
+        let pA = try vault.snapshotCurrentAccount(
+            label: "Alice",
+            userStatus: AntigravityUserStatus(email: "alice@example.com", plan: "Pro")
+        )
+        store.activeSession = credB
+        let pB = try vault.snapshotCurrentAccount(
+            label: "Bob",
+            userStatus: AntigravityUserStatus(email: "bob@example.com", plan: "Free")
+        )
+        XCTAssertTrue(pB.isActive)
+
+        // 3. Polluted vault slot (pA holds credB) must be caught on BOTH performAtomicCredentialSwitch and reapplyVaultSessionToActive
+        store.vaultSessions[pA.id] = credB
+        XCTAssertThrowsError(try vault.performAtomicCredentialSwitch(to: pA.id)) { err in
+            XCTAssertEqual(
+                err as? AntigravityAccountError,
+                .sessionEmailMismatch(expected: "alice@example.com", actual: "bob@example.com")
+            )
+        }
+        XCTAssertEqual(vault.listProfiles().first(where: { $0.id == pA.id })?.needsRelogin, true)
+        // Active OS credential must remain untouched
+        XCTAssertEqual(store.activeSession, credB)
+
+        XCTAssertThrowsError(try vault.reapplyVaultSessionToActive(profileId: pA.id)) { err in
+            XCTAssertEqual(
+                err as? AntigravityAccountError,
+                .sessionEmailMismatch(expected: "alice@example.com", actual: "bob@example.com")
+            )
+        }
+
+        // 4. Reconciling active profile by verified live email and marking single profile needsRelogin
+        vault.markProfileNeedsRelogin(id: pB.id)
+        XCTAssertEqual(vault.listProfiles().first(where: { $0.id == pB.id })?.needsRelogin, true)
+        XCTAssertEqual(vault.listProfiles().first(where: { $0.id == pB.id })?.isActive, false)
+        let reconciled = vault.setActiveProfileByEmail("alice@example.com")
+        XCTAssertEqual(reconciled.first(where: { $0.id == pA.id })?.isActive, true)
+        XCTAssertEqual(reconciled.first(where: { $0.id == pB.id })?.isActive, false)
+
+        // 5. Keychain read-back verification helper & 4096-byte security -i safety
+        XCTAssertNoThrow(try MacOSAntigravityCredentialStore.verifySessionBytesMatch(expected: credA, readResult: .found(credA)).get())
+        if case .failure(.writeFailed) = MacOSAntigravityCredentialStore.verifySessionBytesMatch(expected: credA, readResult: .found(credB)) {
+            // expected
+        } else {
+            XCTFail("Expected writeFailed when read-back bytes differ")
+        }
+        if case .failure(.writeFailed) = MacOSAntigravityCredentialStore.verifySessionBytesMatch(expected: credA, readResult: .notFound) {
+            // expected
+        } else {
+            XCTFail("Expected writeFailed when read-back returns notFound")
+        }
+
+        // Standard ~850B go-keyring payload uses -X hex
+        let normalCmd = MacOSAntigravityCredentialStore.buildSafeSecurityInteractiveAddCommand(
+            service: "gemini",
+            account: "antigravity",
+            data: Data(("go-keyring-base64:" + String(repeating: "A", count: 800)).utf8)
+        )
+        XCTAssertTrue(normalCmd?.contains(" -X ") == true)
+        XCTAssertLessThanOrEqual(normalCmd?.utf8.count ?? Int.max, MacOSAntigravityCredentialStore.securityInteractiveMaxLineBytes)
+
+        // Medium ~2500B ASCII payload exceeds hex limit (5000 > 3800) -> safely falls back to -w (< 3800)
+        let mediumCmd = MacOSAntigravityCredentialStore.buildSafeSecurityInteractiveAddCommand(
+            service: "gemini",
+            account: "antigravity",
+            data: Data(("go-keyring-base64:" + String(repeating: "B", count: 2500)).utf8)
+        )
+        XCTAssertTrue(mediumCmd?.contains(" -w ") == true)
+        XCTAssertLessThanOrEqual(mediumCmd?.utf8.count ?? Int.max, MacOSAntigravityCredentialStore.securityInteractiveMaxLineBytes)
+
+        // Oversized >4000B payload returns nil so caller falls back to Security.framework instead of truncating
+        let hugeCmd = MacOSAntigravityCredentialStore.buildSafeSecurityInteractiveAddCommand(
+            service: "gemini",
+            account: "antigravity",
+            data: Data(String(repeating: "C", count: 4500).utf8)
+        )
+        XCTAssertNil(hugeCmd)
+
+        // 6. clearEmailFromAppStorage removes both primary and legacy keys while preserving other data
+        let appStorageURL = dir.appendingPathComponent("app_storage.json")
+        try Data(#"{"agy.onboarding.lastLoginUsername":"alice@example.com","jetski.onboarding.lastLoginUsername":"alice@example.com","keepMe":true}"#.utf8)
+            .write(to: appStorageURL)
+        XCTAssertTrue(MacOSAntigravityCredentialStore.clearEmailFromAppStorage(at: appStorageURL))
+        XCTAssertNil(MacOSAntigravityCredentialStore.readEmailFromAppStorage(at: appStorageURL))
+        let remainingObj = try JSONSerialization.jsonObject(with: Data(contentsOf: appStorageURL)) as? [String: Any]
+        XCTAssertEqual(remainingObj?["keepMe"] as? Bool, true)
+
+        // 7. Language server PID parser matches Antigravity LS processes and excludes OrbitHUD/unrelated LS
+        let psSample = """
+          739 /Applications/OrbitHUD.app/Contents/MacOS/OrbitHUD /Applications/OrbitHUD.app/Contents/MacOS/OrbitHUD
+        39133 /Applications/Antigravity.app/Contents/MacOS/Antigravity /Applications/Antigravity.app/Contents/MacOS/Antigravity
+        39897 /Applications/Antigravity.app/Contents/Resources/bin/language_server /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity --subclient_type hub
+        41002 /Applications/Antigravity IDE.app/Contents/Resources/bin/language_server /Applications/Antigravity IDE.app/Contents/Resources/bin/language_server --subclient_type ide
+        55100 /usr/local/bin/language_server /usr/local/bin/language_server --override_ide_name vscode
+        """
+        XCTAssertEqual(
+            AntigravityAppLifecycle.parseAntigravityLanguageServerPIDs(fromPsOutput: psSample, selfPid: 739),
+            [39897, 41002]
+        )
+
+        // 8. Strict live switch verification never produces false-positive .verified
+        let dummyGroups = [QuotaGroup(id: "Gemini", providerId: "antigravity", displayName: "Gemini", buckets: [])]
+        let bobStatus = AntigravityUserStatus(email: "bob@example.com", plan: "Pro")
+        let aliceStatus = AntigravityUserStatus(email: "alice@example.com", plan: "Pro")
+
+        XCTAssertEqual(
+            UsageViewModel.classifyLiveSwitchVerification(
+                expectedEmail: "bob@example.com",
+                quotaResult: .disconnected(message: "offline"),
+                userStatus: bobStatus
+            ),
+            .disconnected
+        )
+        XCTAssertEqual(
+            UsageViewModel.classifyLiveSwitchVerification(
+                expectedEmail: "bob@example.com",
+                quotaResult: .connected(dummyGroups),
+                userStatus: nil
+            ),
+            .disconnected
+        )
+        XCTAssertEqual(
+            UsageViewModel.classifyLiveSwitchVerification(
+                expectedEmail: "bob@example.com",
+                quotaResult: .authRequired(message: "signed out"),
+                userStatus: nil
+            ),
+            .authRequired
+        )
+        XCTAssertEqual(
+            UsageViewModel.classifyLiveSwitchVerification(
+                expectedEmail: "bob@example.com",
+                quotaResult: .connected(dummyGroups),
+                userStatus: aliceStatus
+            ),
+            .differentAccount(aliceStatus)
+        )
+        XCTAssertEqual(
+            UsageViewModel.classifyLiveSwitchVerification(
+                expectedEmail: "bob@example.com",
+                quotaResult: .connected(dummyGroups),
+                userStatus: bobStatus
+            ),
+            .verified(bobStatus, dummyGroups)
+        )
+    }
 }

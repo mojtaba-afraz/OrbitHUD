@@ -456,15 +456,27 @@ class AntigravityAccountVault {
   snapshotCurrentAccount({ label = null, userStatus = null, quotaGroups = [], nowMs = Date.now() } = {}) {
     const rawCred = this.credentialBridge.readActiveCredential();
     const payload = defaultBridge.parseSessionPayload(rawCred);
-    if (!payload) {
+    if (!payload || !payload.hasToken) {
       throw new Error(
         "No active Antigravity Google session found in OS credential store."
       );
     }
 
+    const payloadEmail = (payload.email || "").trim();
+    const liveStatusEmail = (userStatus?.email || "").trim();
+    if (
+      payloadEmail &&
+      liveStatusEmail &&
+      payloadEmail.toLowerCase() !== liveStatusEmail.toLowerCase()
+    ) {
+      throw new Error(
+        `Saved session mismatch: live Antigravity is ${liveStatusEmail}, but OS credential belongs to ${payloadEmail}. Restart Antigravity or sign in again before saving.`
+      );
+    }
+
     const email = [
-      userStatus?.email,
-      payload.email,
+      payloadEmail,
+      liveStatusEmail,
       this.credentialBridge.readAppStorageEmail(this.appStoragePath),
     ]
       .map((v) => (typeof v === "string" ? v.trim() : ""))
@@ -668,6 +680,37 @@ class AntigravityAccountVault {
     if (changed) this._writeIndex(index);
   }
 
+  markProfileNeedsRelogin(id) {
+    const index = this._readIndex();
+    const target = index.find((p) => p.id === id);
+    if (!target) return;
+    if (!target.needsRelogin || target.isActive) {
+      target.needsRelogin = true;
+      target.isActive = false;
+      this._writeIndex(index);
+    }
+  }
+
+  setActiveProfileByEmail(email, nowMs = Date.now()) {
+    const clean = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const index = this._readIndex();
+    if (!clean) return this.listProfiles(nowMs);
+    const matchIdx = index.findIndex(
+      (p) => p.email && p.email.toLowerCase() === clean
+    );
+    if (matchIdx === -1) return this.listProfiles(nowMs);
+    let changed = false;
+    for (let i = 0; i < index.length; i++) {
+      const shouldBeActive = i === matchIdx;
+      if (Boolean(index[i].isActive) !== shouldBeActive) {
+        index[i].isActive = shouldBeActive;
+        changed = true;
+      }
+    }
+    if (changed) this._writeIndex(index);
+    return this.listProfiles(nowMs);
+  }
+
   renameProfile(id, newLabel) {
     const clean = typeof newLabel === "string" ? newLabel.trim() : "";
     if (!clean) return null;
@@ -756,7 +799,7 @@ class AntigravityAccountVault {
       // non-fatal
     }
 
-    // 2. Load & validate target session
+    // 2. Load & validate target session (including strict id_token_email integrity check)
     const targetRaw = this._readVaultSession(targetId);
     const targetPayload = defaultBridge.parseSessionPayload(targetRaw);
     if (!targetPayload || !targetPayload.hasToken) {
@@ -764,6 +807,17 @@ class AntigravityAccountVault {
       this._writeIndex(index);
       throw new Error(
         "Saved session for this account is missing or corrupted. Please re-login."
+      );
+    }
+    if (
+      targetPayload.email &&
+      targetProfile.email &&
+      targetPayload.email.toLowerCase() !== targetProfile.email.toLowerCase()
+    ) {
+      index[targetIdx].needsRelogin = true;
+      this._writeIndex(index);
+      throw new Error(
+        `Saved session mismatch: expected ${targetProfile.email}, but vaulted credential belongs to ${targetPayload.email}. Use Add Account to sign into ${targetProfile.email} again.`
       );
     }
 
@@ -802,7 +856,20 @@ class AntigravityAccountVault {
     const targetRaw = this._readVaultSession(targetId);
     const targetPayload = defaultBridge.parseSessionPayload(targetRaw);
     if (!targetPayload || !targetPayload.hasToken) {
+      index[targetIdx].needsRelogin = true;
+      this._writeIndex(index);
       throw new Error("Saved session for this account is missing or corrupted.");
+    }
+    if (
+      targetPayload.email &&
+      index[targetIdx].email &&
+      targetPayload.email.toLowerCase() !== index[targetIdx].email.toLowerCase()
+    ) {
+      index[targetIdx].needsRelogin = true;
+      this._writeIndex(index);
+      throw new Error(
+        `Saved session mismatch: expected ${index[targetIdx].email}, but vaulted credential belongs to ${targetPayload.email}. Use Add Account to sign into ${index[targetIdx].email} again.`
+      );
     }
 
     this.credentialBridge.writeActiveCredential(targetPayload.rawJson);

@@ -112,6 +112,7 @@ foreach ($p in $procs) {
         if (isOrbitHudSelfCommand(comm)) continue;
         if (
           comm.includes("/Antigravity.app/Contents/MacOS/Antigravity") ||
+          comm.includes("/Antigravity IDE.app/Contents/MacOS/") ||
           comm.endsWith("/MacOS/Antigravity") ||
           comm === "Antigravity"
         ) {
@@ -176,6 +177,107 @@ foreach ($p in $procs) {
   return [];
 }
 
+function parseLanguageServerProcesses(output = "", selfPids = new Set()) {
+  const matches = [];
+  const seen = new Set();
+  for (const rawLine of String(output || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const m = trimmed.match(/^(\d+)\s+(.+)$/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const rest = m[2].trim();
+    if (!Number.isFinite(pid) || pid <= 1 || selfPids.has(pid) || seen.has(pid)) {
+      continue;
+    }
+    if (isOrbitHudSelfCommand(rest)) continue;
+    const lower = rest.toLowerCase();
+    if (!lower.includes("language_server")) continue;
+    const isAntigravityOwned =
+      lower.includes("/antigravity.app/") ||
+      lower.includes("/antigravity ide.app/") ||
+      lower.includes("\\antigravity\\") ||
+      lower.includes("--override_ide_name antigravity") ||
+      lower.includes("--override_ide_name=antigravity") ||
+      lower.includes("--app_data_dir antigravity") ||
+      lower.includes("--app_data_dir=antigravity") ||
+      lower.includes("antigravity/bin/language_server");
+    if (isAntigravityOwned) {
+      seen.add(pid);
+      matches.push({ pid, command: rest });
+    }
+  }
+  return matches;
+}
+
+function listRunningLanguageServerProcesses(platform = process.platform) {
+  const selfPids = new Set([process.pid, process.ppid].filter(Boolean));
+  if (platform === "win32") {
+    try {
+      const psScript = `
+$procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'language_server' -and ($_.CommandLine -match 'antigravity' -or $_.ExecutablePath -match 'Antigravity') }
+foreach ($p in $procs) {
+  Write-Output ("{0} {1}" -f $p.ProcessId, ($p.CommandLine -or $p.ExecutablePath))
+}
+`.trim();
+      const out = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", psScript],
+        { encoding: "utf8", timeout: 5000, windowsHide: true }
+      );
+      return parseLanguageServerProcesses(out, selfPids);
+    } catch {
+      return [];
+    }
+  }
+
+  try {
+    const out = execFileSync("ps", ["-axo", "pid=,comm=,args="], {
+      encoding: "utf8",
+      timeout: 4000,
+    });
+    return parseLanguageServerProcesses(out, selfPids);
+  } catch {
+    return [];
+  }
+}
+
+async function waitForLanguageServersToExit(platform = process.platform) {
+  const naturalDeadline = Date.now() + 2500;
+  let lsProcs = listRunningLanguageServerProcesses(platform);
+  while (lsProcs.length > 0 && Date.now() < naturalDeadline) {
+    await sleep(180);
+    lsProcs = listRunningLanguageServerProcesses(platform);
+  }
+
+  if (lsProcs.length === 0) return;
+
+  // All Antigravity GUI apps have already exited; send graceful termination to lingering
+  // orphaned language_server hubs so they cannot hold the old session or clobber credentials.
+  for (const proc of lsProcs) {
+    try {
+      if (platform === "win32") {
+        execFileSync("taskkill.exe", ["/PID", String(proc.pid)], {
+          encoding: "utf8",
+          timeout: 3000,
+          windowsHide: true,
+        });
+      } else {
+        process.kill(proc.pid, "SIGTERM");
+      }
+    } catch {
+      // Ignore already exited
+    }
+  }
+
+  const termDeadline = Date.now() + 2500;
+  lsProcs = listRunningLanguageServerProcesses(platform);
+  while (lsProcs.length > 0 && Date.now() < termDeadline) {
+    await sleep(180);
+    lsProcs = listRunningLanguageServerProcesses(platform);
+  }
+}
+
 function requestGracefulQuit(procs, platform = process.platform) {
   if (platform === "win32") {
     // Request graceful window close first (no /F force flag so unsaved files prompt safely)
@@ -206,14 +308,29 @@ foreach ($p in $procs) {
   }
 
   if (platform === "darwin") {
-    try {
-      execFileSync(
-        "/usr/bin/osascript",
-        ["-e", 'tell application "Antigravity" to quit'],
-        { encoding: "utf8", timeout: 4000 }
-      );
-      return;
-    } catch {
+    const appNames = new Set();
+    for (const p of procs || []) {
+      const exe = String(p.exePath || "");
+      if (exe.includes("Antigravity IDE.app")) {
+        appNames.add("Antigravity IDE");
+      } else {
+        appNames.add("Antigravity");
+      }
+    }
+    if (appNames.size === 0) appNames.add("Antigravity");
+    let anyOsascriptFailed = false;
+    for (const appName of appNames) {
+      try {
+        execFileSync(
+          "/usr/bin/osascript",
+          ["-e", `tell application "${appName}" to quit`],
+          { encoding: "utf8", timeout: 4000 }
+        );
+      } catch {
+        anyOsascriptFailed = true;
+      }
+    }
+    if (anyOsascriptFailed) {
       for (const p of procs) {
         try {
           process.kill(p.pid, "SIGTERM");
@@ -221,8 +338,8 @@ foreach ($p in $procs) {
           // Ignore ESRCH
         }
       }
-      return;
     }
+    return;
   }
 
   if (platform === "linux") {
@@ -275,9 +392,17 @@ async function restartAntigravityApp({
 } = {}) {
   const initialProcs = listRunningAntigravityProcesses(platform);
   const wasRunning = initialProcs.length > 0;
-  const discoveredPath =
-    initialProcs.map((p) => p.exePath).find(Boolean) ||
-    findDefaultExecutablePath(platform);
+  const discoveredPaths = [];
+  for (const p of initialProcs) {
+    if (p.exePath && !discoveredPaths.includes(p.exePath)) {
+      discoveredPaths.push(p.exePath);
+    }
+  }
+  if (discoveredPaths.length === 0) {
+    const fallback = findDefaultExecutablePath(platform);
+    if (fallback) discoveredPaths.push(fallback);
+  }
+  const discoveredPath = discoveredPaths[0] || null;
 
   if (wasRunning) {
     requestGracefulQuit(initialProcs, platform);
@@ -299,10 +424,11 @@ async function restartAntigravityApp({
           "Antigravity is still open (check for an unsaved-file prompt), so OrbitHUD did not force-close it.",
       };
     }
-
-    // Small settle window after main PID exit so file/keyring locks release cleanly
-    await sleep(250);
   }
+
+  // Ensure any lingering Antigravity language_server / hub process has exited before mutating credentials
+  await waitForLanguageServersToExit(platform);
+  await sleep(250);
 
   if (typeof betweenQuitAndRelaunch === "function") {
     await betweenQuitAndRelaunch();
@@ -310,7 +436,15 @@ async function restartAntigravityApp({
 
   let relaunched = false;
   try {
-    relaunched = relaunchAntigravity(discoveredPath, platform);
+    if (discoveredPaths.length > 0) {
+      for (const lp of discoveredPaths) {
+        if (relaunchAntigravity(lp, platform)) {
+          relaunched = true;
+        }
+      }
+    } else {
+      relaunched = relaunchAntigravity(null, platform);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -337,11 +471,14 @@ async function restartAntigravityApp({
     wasRunning,
     relaunched: true,
     launchPath: discoveredPath,
+    launchPaths: discoveredPaths,
   };
 }
 
 module.exports = {
   findDefaultExecutablePath,
   listRunningAntigravityProcesses,
+  parseLanguageServerProcesses,
+  listRunningLanguageServerProcesses,
   restartAntigravityApp,
 };

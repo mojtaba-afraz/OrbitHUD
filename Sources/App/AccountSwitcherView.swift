@@ -26,16 +26,26 @@ struct RestartAntigravityButtonView: View {
     }
 }
 
-/// 1-click Smart Switch / pending-restart banner.
+/// 1-click Smart Switch / pending-restart / live progress & error banner.
 struct SmartSwitchBannerView: View {
     @ObservedObject var viewModel: UsageViewModel
     let palette: ThemePalette
 
     var body: some View {
-        if let pending = viewModel.pendingRestartAction {
+        if viewModel.isSwitchingAccount || viewModel.isRestartingAntigravity {
+            DSBanner(
+                title: viewModel.isRestartingAntigravity ? "Restarting Antigravity…" : "Switching account…",
+                message: viewModel.accountSwitcherNotice ?? "Applying credentials and verifying live session",
+                tint: palette.accentCyan,
+                palette: palette,
+                leading: {
+                    ProgressView().controlSize(.small)
+                }
+            )
+        } else if let pending = viewModel.pendingRestartAction {
             DSBanner(
                 title: pendingTitle(pending),
-                message: "Restart Antigravity to apply",
+                message: viewModel.accountSwitcherError ?? "Restart Antigravity to apply",
                 tint: palette.semanticWarning,
                 palette: palette,
                 onDismiss: { viewModel.clearAccountBannerMessages() },
@@ -45,6 +55,19 @@ struct SmartSwitchBannerView: View {
                         .foregroundColor(palette.semanticWarning)
                 },
                 actions: { RestartAntigravityButtonView(viewModel: viewModel, palette: palette) }
+            )
+        } else if let err = viewModel.accountSwitcherError {
+            DSBanner(
+                title: "Account switch failed",
+                message: err,
+                tint: palette.semanticWarning,
+                palette: palette,
+                onDismiss: { viewModel.clearAccountBannerMessages() },
+                leading: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(palette.semanticWarning)
+                }
             )
         } else if let target = viewModel.suggestedSwitchTarget {
             let pct = target.effectiveFiveHourPercent()
@@ -77,7 +100,7 @@ struct SmartSwitchBannerView: View {
 
     private func pendingTitle(_ action: PendingAntigravityRestartAction) -> String {
         switch action {
-        case .switchToProfile(_, let label):
+        case .switchToProfile(_, let label, _):
             return "Switch to \(label) is ready"
         case .addNewAccount:
             return "Ready for a new sign-in"

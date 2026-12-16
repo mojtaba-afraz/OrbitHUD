@@ -349,12 +349,13 @@ public struct AntigravityAccountProfile: Identifiable, Codable, Equatable, Senda
 
 public enum AccountSwitchOutcome: Equatable {
     case switched(profile: AntigravityAccountProfile, reloadedViaCDP: Bool)
+    case requiresRestart(profile: AntigravityAccountProfile, reason: String)
     case alreadyActive(profile: AntigravityAccountProfile)
     case failed(message: String)
 }
 
 public enum PendingAntigravityRestartAction: Equatable, Sendable {
-    case switchToProfile(id: String, label: String)
+    case switchToProfile(id: String, label: String, email: String)
     case addNewAccount
 }
 
@@ -363,6 +364,7 @@ public enum AntigravityAccountError: LocalizedError, Equatable {
     case noActiveSession
     case profileNotFound
     case missingVaultSession
+    case sessionEmailMismatch(expected: String, actual: String)
     case cannotDeleteActive
     case writeFailed(String)
     case switchInProgress
@@ -377,6 +379,8 @@ public enum AntigravityAccountError: LocalizedError, Equatable {
             return "The selected account profile was not found in the vault."
         case .missingVaultSession:
             return "Saved session for this account is missing or corrupted. Please re-login with this account."
+        case .sessionEmailMismatch(let expected, let actual):
+            return "Saved session mismatch: expected \(expected), but the credential belongs to \(actual). Use Add Account to sign into \(expected) again and refresh its vault session."
         case .cannotDeleteActive:
             return "Cannot delete the currently active account. Switch to another account first."
         case .writeFailed(let detail):

@@ -286,9 +286,21 @@ public final class UsageViewModel: ObservableObject {
             UserDefaults.standard.set(valid, forKey: "accountSwitchThresholdPercent_v1")
         }
     }
-    @Published public private(set) var isSwitchingAccount: Bool = false
+    @Published public private(set) var isSwitchingAccount: Bool = false {
+        didSet {
+            if oldValue != isSwitchingAccount {
+                onWindowConfigChanged?()
+            }
+        }
+    }
     @Published public private(set) var isAwaitingNewAccountLogin: Bool = false
-    @Published public private(set) var isRestartingAntigravity: Bool = false
+    @Published public private(set) var isRestartingAntigravity: Bool = false {
+        didSet {
+            if oldValue != isRestartingAntigravity {
+                onWindowConfigChanged?()
+            }
+        }
+    }
     @Published public private(set) var pendingRestartAction: PendingAntigravityRestartAction? = nil {
         didSet {
             if (oldValue == nil) != (pendingRestartAction == nil) {
@@ -297,7 +309,13 @@ public final class UsageViewModel: ObservableObject {
         }
     }
     @Published public var accountSwitcherNotice: String? = nil
-    @Published public var accountSwitcherError: String? = nil
+    @Published public var accountSwitcherError: String? = nil {
+        didSet {
+            if (oldValue == nil) != (accountSwitcherError == nil) {
+                onWindowConfigChanged?()
+            }
+        }
+    }
     @Published public var suggestedSwitchTarget: AntigravityAccountProfile? = nil {
         didSet {
             if (oldValue == nil) != (suggestedSwitchTarget == nil) || oldValue?.id != suggestedSwitchTarget?.id {
@@ -1563,9 +1581,154 @@ public final class UsageViewModel: ObservableObject {
         }
     }
 
+    public enum LiveAccountVerificationResult: Equatable {
+        case verified(AntigravityUserStatus, [QuotaGroup])
+        case authRequired
+        case differentAccount(AntigravityUserStatus)
+        case disconnected
+    }
+
+    /// Pure classification helper for strict post-switch / post-restart verification.
+    /// Guarantees `.disconnected`, `nil` userStatus, `.authRequired`, or a different live email
+    /// NEVER produces `.verified`.
+    nonisolated public static func classifyLiveSwitchVerification(
+        expectedEmail: String,
+        quotaResult: AntigravityQuotaFetchResult,
+        userStatus: AntigravityUserStatus?
+    ) -> LiveAccountVerificationResult {
+        switch quotaResult {
+        case .authRequired:
+            return .authRequired
+        case .disconnected:
+            return .disconnected
+        case .connected(let groups):
+            guard let status = userStatus, !status.email.isEmpty else {
+                return .disconnected
+            }
+            if status.email.caseInsensitiveCompare(expectedEmail) == .orderedSame {
+                return .verified(status, groups)
+            }
+            return .differentAccount(status)
+        }
+    }
+
+    private func pollUntilVerifiedAccount(
+        expectedEmail: String,
+        maxAttempts: Int,
+        initialDelayNs: UInt64,
+        retryDelayNs: UInt64
+    ) async -> LiveAccountVerificationResult {
+        quotaFetcher.resetCachedConnection()
+        var lastResult: LiveAccountVerificationResult = .disconnected
+
+        for attempt in 0..<maxAttempts {
+            let delayNs = attempt == 0 ? initialDelayNs : retryDelayNs
+            try? await Task.sleep(nanoseconds: delayNs)
+
+            let fetcher = self.quotaFetcher
+            let forceScan = attempt >= 1
+            let probe = await Task.detached(priority: .utility) { () -> (AntigravityQuotaFetchResult, AntigravityUserStatus?) in
+                let q = await fetcher.fetchLiveQuotaResult(forceProcessScan: forceScan)
+                var u: AntigravityUserStatus? = nil
+                if case .connected = q {
+                    u = await fetcher.fetchUserStatus()
+                }
+                return (q, u)
+            }.value
+
+            let classified = Self.classifyLiveSwitchVerification(
+                expectedEmail: expectedEmail,
+                quotaResult: probe.0,
+                userStatus: probe.1
+            )
+            lastResult = classified
+
+            switch classified {
+            case .verified:
+                return classified
+            case .authRequired:
+                // Only treat authRequired as final after giving startup a couple polls
+                if attempt >= 2 {
+                    return .authRequired
+                }
+            case .differentAccount:
+                // Keep retrying briefly in case LS is still restarting into the new session
+                continue
+            case .disconnected:
+                continue
+            }
+        }
+        return lastResult
+    }
+
+    private func applyVerifiedSwitchSuccess(
+        profile: AntigravityAccountProfile,
+        liveStatus: AntigravityUserStatus,
+        liveGroups: [QuotaGroup],
+        reloadedViaCDP: Bool
+    ) async -> AccountSwitchOutcome {
+        activeAccountStatus = liveStatus
+        pendingRestartAction = nil
+        accountSwitcherError = nil
+        let synced = accountVault.syncActiveSessionDetailed(
+            userStatus: liveStatus,
+            quotaGroups: liveGroups,
+            syncCredentialFromOS: false,
+            now: Date()
+        )
+        savedAccounts = synced.profiles
+        accountSwitcherNotice = "Switched to \(profile.label)"
+        await refreshNow(forceExternal: false)
+        return .switched(profile: profile, reloadedViaCDP: reloadedViaCDP)
+    }
+
+    private func handleFailedPostRestartVerification(
+        targetId: String,
+        targetLabel: String,
+        targetEmail: String,
+        verification: LiveAccountVerificationResult
+    ) async -> AccountSwitchOutcome {
+        switch verification {
+        case .verified(let liveStatus, let liveGroups):
+            let profile = savedAccounts.first(where: { $0.id == targetId })
+                ?? AntigravityAccountProfile(id: targetId, label: targetLabel, email: targetEmail, isActive: true)
+            return await applyVerifiedSwitchSuccess(
+                profile: profile,
+                liveStatus: liveStatus,
+                liveGroups: liveGroups,
+                reloadedViaCDP: false
+            )
+        case .authRequired:
+            pendingRestartAction = nil
+            accountVault.markProfileNeedsRelogin(id: targetId)
+            savedAccounts = accountVault.listProfiles()
+            let msg = "Saved session for \(targetLabel) has expired or was revoked. Sign into \(targetEmail) inside Antigravity to restore it."
+            accountSwitcherNotice = nil
+            accountSwitcherError = msg
+            await refreshNow(forceExternal: false)
+            return .failed(message: msg)
+        case .differentAccount(let actualStatus):
+            pendingRestartAction = nil
+            activeAccountStatus = actualStatus
+            savedAccounts = accountVault.setActiveProfileByEmail(actualStatus.email)
+            let msg = "Switch did not take effect: Antigravity restarted as \(actualStatus.email) instead of \(targetEmail). Re-save \(targetLabel) via Add Account if its token is outdated."
+            accountSwitcherNotice = nil
+            accountSwitcherError = msg
+            await refreshNow(forceExternal: false)
+            return .failed(message: msg)
+        case .disconnected:
+            pendingRestartAction = nil
+            let msg = "Antigravity restarted, but OrbitHUD could not verify \(targetEmail) yet. Check Antigravity and click Refresh once it finishes loading."
+            accountSwitcherNotice = nil
+            accountSwitcherError = msg
+            await refreshNow(forceExternal: false)
+            return .failed(message: msg)
+        }
+    }
+
     @discardableResult
     public func switchToAccount(id: String) async -> AccountSwitchOutcome {
-        guard !isSwitchingAccount else {
+        guard !isSwitchingAccount && !isRestartingAntigravity else {
             let msg = AntigravityAccountError.switchInProgress.localizedDescription
             accountSwitcherError = msg
             return .failed(message: msg)
@@ -1586,57 +1749,104 @@ public final class UsageViewModel: ObservableObject {
             suggestedSwitchTarget = nil
             dismissedSuggestionKey = nil
 
-            if result.alreadyActive {
-                accountSwitcherNotice = "\(result.profile.label) is already active."
-                return .alreadyActive(profile: result.profile)
+            if result.alreadyActive && pendingRestartAction == nil {
+                // Verify live LS actually matches before claiming already active
+                let liveStatus = await quotaFetcher.fetchUserStatus()
+                if let liveStatus,
+                   liveStatus.email.caseInsensitiveCompare(result.profile.email) == .orderedSame {
+                    accountSwitcherNotice = "\(result.profile.label) is already active."
+                    return .alreadyActive(profile: result.profile)
+                }
+                // Vault marked active, but Antigravity is not actually running this account yet:
+                // explicitly write & verify the vaulted session into Keychain before proceeding.
+                _ = try accountVault.reapplyVaultSessionToActive(profileId: id)
+                savedAccounts = accountVault.listProfiles()
             }
 
             // Prevent false "Quota Reset 100%" alerts and mixed burn-rate samples across accounts
             resetAntigravityAlertAndBurnRateState()
             isAwaitingNewAccountLogin = false
-            activeAccountStatus = AntigravityUserStatus(
-                email: result.profile.email,
-                name: result.profile.name,
-                plan: result.profile.plan,
-                profilePictureUrl: result.profile.profilePictureUrl
-            )
+            pendingRestartAction = nil
 
-            // Restart local Language Server so it drops in-memory credential cache
+            // Phase 1: Fast live hot-swap attempt (~2.2s) with strict GetUserStatus verification.
+            // NEVER optimistically overwrite `activeAccountStatus` before LS confirms the target email.
+            accountSwitcherNotice = "Switching to \(result.profile.label)…"
             _ = await quotaFetcher.requestRestart()
-            try? await Task.sleep(nanoseconds: 300_000_000)
-
-            // Ephemeral 1-shot CDP reload if Antigravity exposes DevToolsActivePort
+            try? await Task.sleep(nanoseconds: 250_000_000)
             let reloadedViaCDP = await AntigravityCDPReloader.reloadActiveAntigravityWindow()
 
-            LanguageServerQuotaFetcher.clearCachedConnection()
-
-            // Give the restarted LS a brief window to come back up, then refresh
-            for attempt in 0..<4 {
-                let delayNs: UInt64 = attempt == 0 ? 500_000_000 : 900_000_000
-                try? await Task.sleep(nanoseconds: delayNs)
-                await refreshNow(forceExternal: false)
-                if providerStatuses[.antigravity]?.state == .connected,
-                   let liveEmail = activeAccountStatus?.email,
-                   liveEmail.caseInsensitiveCompare(result.profile.email) == .orderedSame {
-                    break
-                }
+            let hotVerification = await pollUntilVerifiedAccount(
+                expectedEmail: result.profile.email,
+                maxAttempts: 3,
+                initialDelayNs: 550_000_000,
+                retryDelayNs: 750_000_000
+            )
+            if case .verified(let liveStatus, let liveGroups) = hotVerification {
+                return await applyVerifiedSwitchSuccess(
+                    profile: result.profile,
+                    liveStatus: liveStatus,
+                    liveGroups: liveGroups,
+                    reloadedViaCDP: reloadedViaCDP
+                )
             }
 
-            let liveEmail = activeAccountStatus?.email ?? ""
-            let lsAdoptedTarget = !liveEmail.isEmpty
-                && liveEmail.caseInsensitiveCompare(result.profile.email) == .orderedSame
+            // Phase 2: Antigravity Desktop still holds the previous session in memory.
+            // Automatically perform a graceful restart (never kill -9) and re-write + verify credentials while stopped.
+            isRestartingAntigravity = true
+            defer { isRestartingAntigravity = false }
+            accountSwitcherNotice = "Restarting Antigravity to switch to \(result.profile.label)…"
 
-            if lsAdoptedTarget {
+            let vault = accountVault
+            let targetId = result.profile.id
+            let restartRes = await AntigravityAppLifecycle.restartAntigravityApp {
+                _ = try vault.reapplyVaultSessionToActive(profileId: targetId)
+            }
+            quotaFetcher.resetCachedConnection()
+
+            switch restartRes {
+            case .restarted:
+                accountSwitcherNotice = "Verifying \(result.profile.label) in Antigravity…"
+                let postRestartVerification = await pollUntilVerifiedAccount(
+                    expectedEmail: result.profile.email,
+                    maxAttempts: 12,
+                    initialDelayNs: 1_500_000_000,
+                    retryDelayNs: 1_200_000_000
+                )
+                return await handleFailedPostRestartVerification(
+                    targetId: result.profile.id,
+                    targetLabel: result.profile.label,
+                    targetEmail: result.profile.email,
+                    verification: postRestartVerification
+                )
+            case .userCancelledOrTimedOut:
+                pendingRestartAction = .switchToProfile(
+                    id: result.profile.id,
+                    label: result.profile.label,
+                    email: result.profile.email
+                )
+                let msg = "Antigravity stayed open (check for unsaved dialogs). Save and click \"Restart\" to finish switching to \(result.profile.label)."
+                accountSwitcherNotice = nil
+                accountSwitcherError = msg
+                return .requiresRestart(profile: result.profile, reason: msg)
+            case .appNotFound:
                 pendingRestartAction = nil
-                accountSwitcherNotice = "Switched to \(result.profile.label)"
-            } else {
-                pendingRestartAction = .switchToProfile(id: result.profile.id, label: result.profile.label)
-                let runningHint = liveEmail.isEmpty ? "the previous session" : liveEmail
-                accountSwitcherError = "Credentials staged for \(result.profile.label), but Antigravity is still running as \(runningHint). Click \"Restart Antigravity\" to apply cleanly."
+                let msg = "Credentials applied for \(result.profile.label). Open Antigravity manually to complete the switch."
+                accountSwitcherNotice = msg
+                return .requiresRestart(profile: result.profile, reason: msg)
+            case .failed(let detail):
+                pendingRestartAction = .switchToProfile(
+                    id: result.profile.id,
+                    label: result.profile.label,
+                    email: result.profile.email
+                )
+                let msg = "Could not restart Antigravity for \(result.profile.label): \(detail)"
+                accountSwitcherNotice = nil
+                accountSwitcherError = msg
+                return .failed(message: msg)
             }
-            return .switched(profile: result.profile, reloadedViaCDP: reloadedViaCDP)
         } catch {
             savedAccounts = accountVault.listProfiles()
+            accountSwitcherNotice = nil
             accountSwitcherError = error.localizedDescription
             return .failed(message: error.localizedDescription)
         }
@@ -1676,7 +1886,7 @@ public final class UsageViewModel: ObservableObject {
     }
 
     public func restartAntigravityToApplyPendingAction() async {
-        guard !isRestartingAntigravity, let action = pendingRestartAction else { return }
+        guard !isRestartingAntigravity, !isSwitchingAccount, let action = pendingRestartAction else { return }
         isRestartingAntigravity = true
         accountSwitcherError = nil
         accountCredentialStore.clearKeychainDenial()
@@ -1688,37 +1898,40 @@ public final class UsageViewModel: ObservableObject {
         let vault = accountVault
         let result = await AntigravityAppLifecycle.restartAntigravityApp {
             switch action {
-            case .switchToProfile(let profileId, _):
+            case .switchToProfile(let profileId, _, _):
                 _ = try vault.reapplyVaultSessionToActive(profileId: profileId)
             case .addNewAccount:
                 _ = vault.clearActiveLocalSession()
             }
         }
 
-        LanguageServerQuotaFetcher.clearCachedConnection()
+        quotaFetcher.resetCachedConnection()
 
         switch result {
         case .restarted:
             pendingRestartAction = nil
             savedAccounts = accountVault.listProfiles()
             switch action {
-            case .switchToProfile(_, let label):
-                accountSwitcherNotice = "Restarted Antigravity for \(label). Syncing live quota..."
-                for attempt in 0..<6 {
-                    let delayNs: UInt64 = attempt == 0 ? 1_200_000_000 : 1_000_000_000
-                    try? await Task.sleep(nanoseconds: delayNs)
-                    await refreshNow(forceExternal: false)
-                    if providerStatuses[.antigravity]?.state == .connected {
-                        break
-                    }
-                }
-                accountSwitcherNotice = "Switched to \(label)"
+            case .switchToProfile(let profileId, let label, let email):
+                accountSwitcherNotice = "Restarted Antigravity — verifying \(label)…"
+                let verification = await pollUntilVerifiedAccount(
+                    expectedEmail: email,
+                    maxAttempts: 12,
+                    initialDelayNs: 1_500_000_000,
+                    retryDelayNs: 1_200_000_000
+                )
+                _ = await handleFailedPostRestartVerification(
+                    targetId: profileId,
+                    targetLabel: label,
+                    targetEmail: email,
+                    verification: verification
+                )
             case .addNewAccount:
                 accountSwitcherNotice = "Antigravity restarted. Sign in with your next Google account — OrbitHUD will save it automatically."
                 await refreshNow(forceExternal: false)
             }
         case .userCancelledOrTimedOut:
-            accountSwitcherError = "Antigravity did not quit in time. Save any open dialogs in Antigravity and click \"Restart Antigravity\" again."
+            accountSwitcherError = "Antigravity did not quit in time. Save any open dialogs in Antigravity and click \"Restart\" again."
         case .appNotFound:
             pendingRestartAction = nil
             accountSwitcherNotice = "Credentials applied. Reopen Antigravity manually to complete the switch."
@@ -1758,6 +1971,11 @@ public final class UsageViewModel: ObservableObject {
         now: Date,
         userInitiated: Bool
     ) {
+        // Never let background polling race with an active account switch or restart
+        guard !isSwitchingAccount && !isRestartingAntigravity else {
+            return
+        }
+
         let prevEmail = activeAccountStatus?.email ?? activeAccountProfile?.email
         let newEmail = userStatus?.email
         let emailChanged: Bool = {
@@ -1779,6 +1997,19 @@ public final class UsageViewModel: ObservableObject {
 
         if let userStatus {
             activeAccountStatus = userStatus
+        }
+
+        if case .switchToProfile(_, let stagedLabel, let stagedEmail) = pendingRestartAction,
+           let newEmail, !newEmail.isEmpty {
+            if stagedEmail.caseInsensitiveCompare(newEmail) == .orderedSame {
+                pendingRestartAction = nil
+                accountSwitcherError = nil
+                accountSwitcherNotice = "Switched to \(stagedLabel)"
+            } else {
+                // Antigravity is still running the old session while a switch restart is pending;
+                // do not flip vault active flags or overwrite staged credentials until restart completes.
+                return
+            }
         }
 
         let shouldReadOSCred = emailChanged || isAwaitingNewAccountLogin || savedAccounts.isEmpty || !activeEmailInVault || userInitiated
@@ -1816,15 +2047,6 @@ public final class UsageViewModel: ObservableObject {
             }
         } else if !isAwaitingNewAccountLogin, !activeEmailInVault, syncResult.savedEmailInVault, let newEmail, !newEmail.isEmpty {
             accountSwitcherNotice = "Detected & saved account: \(newEmail)"
-        }
-
-        if case .switchToProfile(let stagedId, let stagedLabel) = pendingRestartAction,
-           let newEmail, !newEmail.isEmpty,
-           let stagedProfile = savedAccounts.first(where: { $0.id == stagedId }),
-           stagedProfile.email.caseInsensitiveCompare(newEmail) == .orderedSame {
-            pendingRestartAction = nil
-            accountSwitcherError = nil
-            accountSwitcherNotice = "Switched to \(stagedLabel)"
         }
 
         evaluateSmartAccountSwitch(now: now)

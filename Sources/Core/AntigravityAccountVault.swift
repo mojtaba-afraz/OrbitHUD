@@ -87,10 +87,23 @@ public final class AntigravityAccountVault {
             throw AntigravityAccountError.keychainDenied(status)
         }
 
-        let payload = AntigravitySessionPayload.parse(credData)
+        guard let payload = AntigravitySessionPayload.parse(credData),
+              payload.hasToken else {
+            throw AntigravityAccountError.noActiveSession
+        }
+
+        let payloadEmail = payload.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let liveStatusEmail = userStatus?.email.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !payloadEmail.isEmpty,
+           !liveStatusEmail.isEmpty,
+           payloadEmail.caseInsensitiveCompare(liveStatusEmail) != .orderedSame {
+            // Never save an OS credential belonging to one account under a different live account's profile
+            throw AntigravityAccountError.sessionEmailMismatch(expected: liveStatusEmail, actual: payloadEmail)
+        }
+
         let resolvedEmail = [
-            userStatus?.email,
-            payload?.email,
+            payloadEmail.isEmpty ? nil : payloadEmail,
+            liveStatusEmail.isEmpty ? nil : liveStatusEmail,
             credentialStore.readAppStorageEmail()
         ]
         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -316,6 +329,43 @@ public final class AntigravityAccountVault {
         }
     }
 
+    public func markProfileNeedsRelogin(id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var index = loadIndexLocked()
+        guard let idx = index.firstIndex(where: { $0.id == id }) else { return }
+        if !index[idx].needsRelogin || index[idx].isActive {
+            index[idx].needsRelogin = true
+            index[idx].isActive = false
+            saveIndexLocked(index)
+        }
+    }
+
+    /// Reconciles `isActive` flags in metadata index to match the verified live Antigravity email.
+    @discardableResult
+    public func setActiveProfileByEmail(_ email: String) -> [AntigravityAccountProfile] {
+        lock.lock()
+        defer { lock.unlock() }
+        let cleaned = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        var index = loadIndexLocked()
+        guard !cleaned.isEmpty,
+              let matchIdx = index.firstIndex(where: { $0.email.caseInsensitiveCompare(cleaned) == .orderedSame }) else {
+            return index
+        }
+        var changed = false
+        for i in index.indices {
+            let shouldBeActive = (i == matchIdx)
+            if index[i].isActive != shouldBeActive {
+                index[i].isActive = shouldBeActive
+                changed = true
+            }
+        }
+        if changed {
+            saveIndexLocked(index)
+        }
+        return index
+    }
+
     @discardableResult
     public func renameProfile(id: String, newLabel: String) -> AntigravityAccountProfile? {
         lock.lock()
@@ -395,19 +445,19 @@ public final class AntigravityAccountVault {
             return (targetProfile, true)
         }
 
-        // 1. Safe outgoing backup with strict email cross-check
-        if let activeProfile = index.first(where: { $0.isActive }),
-           case .found(let liveData) = credentialStore.readActiveAntigravitySession(),
+        // 1. Safe outgoing backup with strict email cross-check (never overwrite targetId)
+        if case .found(let liveData) = credentialStore.readActiveAntigravitySession(),
            let payload = AntigravitySessionPayload.parse(liveData),
            payload.hasToken {
             let liveEmail = payload.email ?? credentialStore.readAppStorageEmail()
-            if let liveEmail,
-               liveEmail.caseInsensitiveCompare(activeProfile.email) == .orderedSame {
-                _ = credentialStore.writeVaultSession(liveData, profileId: activeProfile.id)
+            if let liveEmail, !liveEmail.isEmpty,
+               let owner = index.first(where: { $0.email.caseInsensitiveCompare(liveEmail) == .orderedSame }),
+               owner.id != targetId {
+                _ = credentialStore.writeVaultSession(liveData, profileId: owner.id)
             }
         }
 
-        // 2. Load & validate target session
+        // 2. Load & validate target session (including strict id_token_email integrity check)
         let targetData: Data
         switch credentialStore.readVaultSessionResult(profileId: targetId) {
         case .found(let data):
@@ -426,6 +476,17 @@ public final class AntigravityAccountVault {
             index[targetIdx].needsRelogin = true
             saveIndexLocked(index)
             throw AntigravityAccountError.missingVaultSession
+        }
+
+        if let payloadEmail = targetPayload.email?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !payloadEmail.isEmpty,
+           payloadEmail.caseInsensitiveCompare(targetProfile.email) != .orderedSame {
+            index[targetIdx].needsRelogin = true
+            saveIndexLocked(index)
+            throw AntigravityAccountError.sessionEmailMismatch(
+                expected: targetProfile.email,
+                actual: payloadEmail
+            )
         }
 
         // 3. Write target session to OS Keychain
@@ -477,6 +538,17 @@ public final class AntigravityAccountVault {
             index[targetIdx].needsRelogin = true
             saveIndexLocked(index)
             throw AntigravityAccountError.missingVaultSession
+        }
+
+        if let payloadEmail = targetPayload.email?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !payloadEmail.isEmpty,
+           payloadEmail.caseInsensitiveCompare(targetProfile.email) != .orderedSame {
+            index[targetIdx].needsRelogin = true
+            saveIndexLocked(index)
+            throw AntigravityAccountError.sessionEmailMismatch(
+                expected: targetProfile.email,
+                actual: payloadEmail
+            )
         }
 
         if case .failure(let err) = credentialStore.writeActiveAntigravitySession(targetData) {

@@ -30,4 +30,5 @@ contextBridge.exposeInMainWorld("antigravityWidget", {
   switchAccount: (id) => ipcRenderer.invoke("accounts:switch", id),
   restartAntigravity: () => ipcRenderer.invoke("accounts:restart-antigravity"),
   dismissSwitchSuggestion: () => ipcRenderer.invoke("accounts:dismiss-suggestion"),
+  clearAccountBanner: () => ipcRenderer.invoke("accounts:clear-banner"),
 });

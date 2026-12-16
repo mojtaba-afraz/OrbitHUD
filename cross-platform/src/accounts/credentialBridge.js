@@ -20,6 +20,50 @@ const APP_STORAGE_EMAIL_KEYS = [
 ];
 
 const GO_KEYRING_B64_PREFIX = "go-keyring-base64:";
+const DARWIN_SECURITY_INTERACTIVE_MAX_LINE_BYTES = 3800;
+
+function quoteSecurityInteractiveArg(val) {
+  return `"${String(val).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function buildDarwinSecurityInteractiveAddCommand(
+  payloadStr,
+  maxLineBytes = DARWIN_SECURITY_INTERACTIVE_MAX_LINE_BYTES
+) {
+  const hexPayload = Buffer.from(payloadStr, "utf8").toString("hex");
+  const hexCmd = `add-generic-password -U -s "gemini" -a "antigravity" -X ${hexPayload}\n`;
+  if (Buffer.byteLength(hexCmd, "utf8") <= maxLineBytes) {
+    return hexCmd;
+  }
+  if (/^[\x20-\x7e]+$/.test(payloadStr)) {
+    const wordCmd = `add-generic-password -U -s "gemini" -a "antigravity" -w ${quoteSecurityInteractiveArg(payloadStr)}\n`;
+    if (Buffer.byteLength(wordCmd, "utf8") <= maxLineBytes) {
+      return wordCmd;
+    }
+  }
+  return null;
+}
+
+function verifyWrittenCredential(expectedPayload, readBackValue) {
+  const expected = String(expectedPayload || "").trim();
+  const actual = typeof readBackValue === "string" ? readBackValue.trim() : "";
+  if (!expected) {
+    return { ok: false, reason: "Refusing to write empty credential payload." };
+  }
+  if (!actual) {
+    return {
+      ok: false,
+      reason: "OS credential write verification failed: stored session could not be read back.",
+    };
+  }
+  if (actual !== expected) {
+    return {
+      ok: false,
+      reason: `OS credential write verification failed: stored payload (${actual.length} chars) did not match expected session (${expected.length} chars).`,
+    };
+  }
+  return { ok: true };
+}
 
 function getAntigravityAppDataDir(
   platform = process.platform,
@@ -374,10 +418,25 @@ Write-Output $b64
 
 function writeActiveCredential(rawJsonString, options = {}) {
   const platform = options.platform || process.platform;
+  const skipVerify = Boolean(options.skipVerify);
   const payloadStr =
     typeof rawJsonString === "string"
-      ? rawJsonString
+      ? rawJsonString.trim()
       : JSON.stringify(rawJsonString);
+
+  if (!payloadStr) {
+    throw new Error("Refusing to write empty credential payload.");
+  }
+
+  const verifyOrThrow = () => {
+    if (skipVerify) return true;
+    const readBack = readActiveCredential({ platform });
+    const check = verifyWrittenCredential(payloadStr, readBack);
+    if (!check.ok) {
+      throw new Error(check.reason);
+    }
+    return true;
+  };
 
   if (platform === "win32") {
     const b64 = Buffer.from(payloadStr, "utf8").toString("base64");
@@ -405,7 +464,7 @@ Write-Output $okPrimary
     if (!out.toLowerCase().includes("true")) {
       throw new Error("Windows Credential Manager rejected credential write.");
     }
-    return true;
+    return verifyOrThrow();
   }
 
   if (platform === "linux") {
@@ -422,7 +481,7 @@ Write-Output $okPrimary
         ],
         { input: payloadStr, encoding: "utf8", timeout: 5000 }
       );
-      return true;
+      return verifyOrThrow();
     } catch (err) {
       if (err && err.code === "ENOENT") {
         throw new Error(
@@ -434,13 +493,51 @@ Write-Output $okPrimary
   }
 
   if (platform === "darwin") {
-    const hexPayload = Buffer.from(payloadStr, "utf8").toString("hex");
-    const interactiveCmd = `add-generic-password -U -s "gemini" -a "antigravity" -X ${hexPayload}\n`;
-    execFileSync("/usr/bin/security", ["-i"], {
-      input: interactiveCmd,
-      encoding: "utf8",
-      timeout: 5000,
-    });
+    const runDarwinWrite = () => {
+      const interactiveCmd = buildDarwinSecurityInteractiveAddCommand(payloadStr);
+      if (interactiveCmd) {
+        execFileSync("/usr/bin/security", ["-i"], {
+          input: interactiveCmd,
+          encoding: "utf8",
+          timeout: 5000,
+        });
+      } else {
+        const hexPayload = Buffer.from(payloadStr, "utf8").toString("hex");
+        execFileSync(
+          "/usr/bin/security",
+          ["add-generic-password", "-U", "-s", "gemini", "-a", "antigravity", "-X", hexPayload],
+          { encoding: "utf8", timeout: 5000 }
+        );
+      }
+    };
+
+    try {
+      runDarwinWrite();
+    } catch {
+      // Heal incompatible Keychain item ACLs by deleting and recreating via /usr/bin/security
+      try {
+        clearActiveCredential({ platform: "darwin" });
+      } catch {
+        // ignore delete error
+      }
+      runDarwinWrite();
+    }
+
+    if (!skipVerify) {
+      const firstCheck = verifyWrittenCredential(
+        payloadStr,
+        readActiveCredential({ platform: "darwin" })
+      );
+      if (!firstCheck.ok) {
+        try {
+          clearActiveCredential({ platform: "darwin" });
+        } catch {
+          // ignore
+        }
+        runDarwinWrite();
+        return verifyOrThrow();
+      }
+    }
     return true;
   }
 
@@ -555,6 +652,8 @@ module.exports = {
   parseSessionPayload,
   decodeWinCredBlob,
   decodeDarwinSecurityPasswordOutput,
+  buildDarwinSecurityInteractiveAddCommand,
+  verifyWrittenCredential,
   readActiveCredential,
   writeActiveCredential,
   clearActiveCredential,

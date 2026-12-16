@@ -18,9 +18,12 @@ const {
   parseSessionPayload,
   decodeWinCredBlob,
   decodeDarwinSecurityPasswordOutput,
+  buildDarwinSecurityInteractiveAddCommand,
+  verifyWrittenCredential,
   readAppStorageEmail,
   writeAppStorageEmail,
 } = require("../src/accounts/credentialBridge");
+const { parseLanguageServerProcesses } = require("../src/accounts/appLifecycle");
 const { parseGetUserStatusResponse } = require("../src/quotaFetcher");
 const { QuotaAlertEvaluator } = require("../src/quotaAlerts");
 const { QuotaBurnRateTracker } = require("../src/burnRate");
@@ -576,6 +579,96 @@ testAlertAndBurnRateGroupReset();
     assert.strictEqual(savedRes.savedEmailInVault, true);
     assert.strictEqual(savedRes.credentialOutcome, "saved");
     assert.strictEqual(savedRes.profiles.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+})();
+
+// Test strict email-mismatch guards, read-back verification, security -i sizing, and LS process detection
+(function testSwitchIntegrityAndLifecycleGuards() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbithud-integrity-"));
+  try {
+    const credA = `go-keyring-base64:${Buffer.from(
+      JSON.stringify({ token: { access_token: "tok_a", refresh_token: "ref_a" }, id_token_email: "alice@example.com" })
+    ).toString("base64")}`;
+    const credB = `go-keyring-base64:${Buffer.from(
+      JSON.stringify({ token: { access_token: "tok_b", refresh_token: "ref_b" }, id_token_email: "bob@example.com" })
+    ).toString("base64")}`;
+
+    let liveCred = credA;
+    let storedEmail = "alice@example.com";
+    const mockBridge = {
+      readActiveCredential: () => liveCred,
+      writeActiveCredential: (raw) => { liveCred = raw; return true; },
+      clearActiveCredential: () => { liveCred = null; return true; },
+      readAppStorageEmail: () => storedEmail,
+      writeAppStorageEmail: (e) => { storedEmail = e; return true; },
+    };
+
+    const vault = new AntigravityAccountVault({
+      indexPath: path.join(tmpDir, "accounts.json"),
+      sessionsPath: path.join(tmpDir, "sessions.json"),
+      credentialBridge: mockBridge,
+      allowUnencryptedForTests: true,
+    });
+
+    // 1. snapshotCurrentAccount rejects live userStatus vs Keychain id_token_email mismatch
+    assert.throws(
+      () => vault.snapshotCurrentAccount({ userStatus: { email: "bob@example.com", plan: "Pro" } }),
+      /mismatch/i
+    );
+    assert.strictEqual(vault.listProfiles().length, 0);
+
+    // 2. Valid snapshots succeed
+    const pA = vault.snapshotCurrentAccount({ label: "Alice", userStatus: { email: "alice@example.com", plan: "Pro" } });
+    liveCred = credB;
+    storedEmail = "bob@example.com";
+    const pB = vault.snapshotCurrentAccount({ label: "Bob", userStatus: { email: "bob@example.com", plan: "Free" } });
+    assert.strictEqual(pB.isActive, true);
+
+    // 3. Polluted vault slot (pA overwritten with credB) must be caught and marked needsRelogin
+    vault._writeVaultSession(pA.id, credB);
+    assert.throws(() => vault.performAtomicCredentialSwitch(pA.id), /mismatch/i);
+    assert.strictEqual(vault.listProfiles().find((p) => p.id === pA.id).needsRelogin, true);
+    assert.strictEqual(liveCred, credB);
+
+    assert.throws(() => vault.reapplyVaultSessionToActive(pA.id), /mismatch/i);
+
+    // 4. markProfileNeedsRelogin and setActiveProfileByEmail reconcile state accurately
+    vault.markProfileNeedsRelogin(pB.id);
+    assert.strictEqual(vault.listProfiles().find((p) => p.id === pB.id).needsRelogin, true);
+    assert.strictEqual(vault.listProfiles().find((p) => p.id === pB.id).isActive, false);
+    const reconciled = vault.setActiveProfileByEmail("alice@example.com");
+    assert.strictEqual(reconciled.find((p) => p.id === pA.id).isActive, true);
+    assert.strictEqual(reconciled.find((p) => p.id === pB.id).isActive, false);
+
+    // 5. Credential write read-back verification & Darwin security -i 3800-byte line limit
+    assert.strictEqual(verifyWrittenCredential(credA, credA).ok, true);
+    assert.strictEqual(verifyWrittenCredential(credA, credB).ok, false);
+    assert.strictEqual(verifyWrittenCredential(credA, null).ok, false);
+
+    const normalCmd = buildDarwinSecurityInteractiveAddCommand("go-keyring-base64:" + "A".repeat(800));
+    assert.ok(normalCmd && normalCmd.includes(" -X ") && Buffer.byteLength(normalCmd, "utf8") <= 3800);
+
+    const mediumCmd = buildDarwinSecurityInteractiveAddCommand("go-keyring-base64:" + "B".repeat(2500));
+    assert.ok(mediumCmd && mediumCmd.includes(" -w ") && Buffer.byteLength(mediumCmd, "utf8") <= 3800);
+
+    const hugeCmd = buildDarwinSecurityInteractiveAddCommand("C".repeat(4500));
+    assert.strictEqual(hugeCmd, null);
+
+    // 6. Language server process detection matches Antigravity LS and excludes OrbitHUD / unrelated LS
+    const psOut = [
+      "  739 /Applications/OrbitHUD.app/Contents/MacOS/OrbitHUD",
+      "39133 /Applications/Antigravity.app/Contents/MacOS/Antigravity",
+      "39897 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity --subclient_type hub",
+      "41002 /Applications/Antigravity IDE.app/Contents/Resources/bin/language_server --subclient_type ide",
+      "55100 /usr/local/bin/language_server --override_ide_name vscode",
+    ].join("\n");
+    const lsProcs = parseLanguageServerProcesses(psOut, new Set([739]));
+    assert.deepStrictEqual(
+      lsProcs.map((p) => p.pid),
+      [39897, 41002]
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

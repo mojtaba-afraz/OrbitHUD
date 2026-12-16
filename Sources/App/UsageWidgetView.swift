@@ -62,7 +62,7 @@ struct UsageWidgetView: View {
             if viewModel.isUpdateBannerVisible && !viewModel.isArrangingLayout {
                 UpdateBannerView(viewModel: viewModel)
             }
-            if (viewModel.suggestedSwitchTarget != nil || viewModel.pendingRestartAction != nil) && !viewModel.isArrangingLayout {
+            if (viewModel.isSwitchingAccount || viewModel.isRestartingAntigravity || viewModel.suggestedSwitchTarget != nil || viewModel.pendingRestartAction != nil || viewModel.accountSwitcherError != nil) && !viewModel.isArrangingLayout {
                 SmartSwitchBannerView(viewModel: viewModel, palette: palette)
             }
             if viewModel.enabledProviders.count > 1 && !viewModel.isArrangingLayout {

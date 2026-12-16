@@ -123,11 +123,16 @@ public protocol AntigravityCredentialStoring: AnyObject {
     func deleteVaultSession(profileId: String)
     func readAppStorageEmail() -> String?
     func writeAppStorageEmail(_ email: String) -> Bool
+    func clearAppStorageEmail() -> Bool
     func clearKeychainDenial()
 }
 
 public extension AntigravityCredentialStoring {
     func clearActiveAntigravitySession() -> Bool {
+        false
+    }
+
+    func clearAppStorageEmail() -> Bool {
         false
     }
 
@@ -474,28 +479,77 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         return .found(data)
     }
 
-    public func writeActiveAntigravitySession(_ data: Data) -> Result<Void, AntigravityAccountError> {
-        // 1. Write via `/usr/bin/security -i` (stdin pipe + hex) so the secret never appears in `argv` (`ps`)
-        //    and the item preserves/receives the `apple-tool:` ACL expected by Antigravity.
-        if FileManager.default.isExecutableFile(atPath: Self.securityToolPath) {
-            let cmd = Self.buildSecurityInteractiveAddCommand(
-                service: Self.activeService,
-                account: Self.activeAccount,
-                data: data
-            )
-            let cliRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
-            if cliRes.exitCode == 0 {
+    public static let securityInteractiveMaxLineBytes = 3800
+
+    public static func verifySessionBytesMatch(
+        expected: Data,
+        readResult: CredentialReadResult
+    ) -> Result<Void, AntigravityAccountError> {
+        switch readResult {
+        case .found(let actual):
+            if actual == expected {
                 return .success(())
             }
+            return .failure(.writeFailed("Keychain write verification failed: stored bytes (\(actual.count)B) did not match expected session (\(expected.count)B)."))
+        case .notFound:
+            return .failure(.writeFailed("Keychain write verification failed: item could not be read back after writing."))
+        case .denied(let status):
+            return .failure(.keychainDenied(status))
+        }
+    }
+
+    public func writeActiveAntigravitySession(_ data: Data) -> Result<Void, AntigravityAccountError> {
+        guard !data.isEmpty else {
+            return .failure(.writeFailed("Refusing to write empty session payload."))
+        }
+        clearKeychainDenial()
+
+        // 1. Prefer `/usr/bin/security -i` so the secret never appears in `argv` (`ps`)
+        //    and the item preserves/receives the `apple-tool:` ACL expected by Antigravity.
+        if FileManager.default.isExecutableFile(atPath: Self.securityToolPath),
+           let cmd = Self.buildSafeSecurityInteractiveAddCommand(
+               service: Self.activeService,
+               account: Self.activeAccount,
+               data: data
+           ) {
+            var cliRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
             if cliRes.exitCode == 128 {
                 lock.lock()
                 keychainDenied = true
                 lock.unlock()
                 return .failure(.keychainDenied(errSecUserCanceled))
             }
-            // If an older item created by `SecItemAdd` blocked `/usr/bin/security -U`, check below via SecItemUpdate.
+
+            // If an existing item had an incompatible ACL (e.g. from an earlier SecItemAdd),
+            // delete it and recreate via `/usr/bin/security -i` so Antigravity's go-keyring can read it.
+            if cliRes.exitCode != 0 {
+                _ = deleteActiveKeychainItemOnly()
+                cliRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
+                if cliRes.exitCode == 128 {
+                    lock.lock()
+                    keychainDenied = true
+                    lock.unlock()
+                    return .failure(.keychainDenied(errSecUserCanceled))
+                }
+            }
+
+            if cliRes.exitCode == 0 {
+                let verifyRes = Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
+                if case .success = verifyRes {
+                    return .success(())
+                }
+                // One clean delete + recreate retry if a stale/duplicate entry shadowed the update
+                _ = deleteActiveKeychainItemOnly()
+                let retryRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
+                if retryRes.exitCode == 0 {
+                    return Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
+                }
+                return verifyRes
+            }
         }
 
+        // 2. Fallback to Security.framework ONLY when `/usr/bin/security` is unavailable
+        //    or the payload exceeds the interactive line buffer.
         let matchQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.activeService,
@@ -507,7 +561,7 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
 
         let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
         if updateStatus == errSecSuccess {
-            return .success(())
+            return Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
         }
         if updateStatus == errSecAuthFailed || updateStatus == errSecUserCanceled || updateStatus == errSecInteractionNotAllowed {
             lock.lock()
@@ -526,7 +580,7 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             ]
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus == errSecSuccess {
-                return .success(())
+                return Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
             }
             return .failure(.writeFailed("SecItemAdd returned \(addStatus)"))
         }
@@ -535,16 +589,31 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
     }
 
     @discardableResult
-    public func clearActiveAntigravitySession() -> Bool {
-        // Deletes ONLY the local macOS Keychain item without calling server-side AuthLogout,
-        // keeping previously backed-up OAuth refresh tokens valid on Google's servers.
+    private func deleteActiveKeychainItemOnly() -> Bool {
+        var deletedViaCLI = false
+        if FileManager.default.isExecutableFile(atPath: Self.securityToolPath) {
+            let cliRes = Self.runSecurityCLI(
+                arguments: ["delete-generic-password", "-s", Self.activeService, "-a", Self.activeAccount]
+            )
+            deletedViaCLI = (cliRes.exitCode == 0 || cliRes.exitCode == 44)
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.activeService,
             kSecAttrAccount as String: Self.activeAccount
         ]
         let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        return deletedViaCLI || status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    @discardableResult
+    public func clearActiveAntigravitySession() -> Bool {
+        // Deletes ONLY the local macOS Keychain item and app_storage lastLoginUsername
+        // without calling server-side AuthLogout, keeping previously backed-up OAuth
+        // refresh tokens valid on Google's servers.
+        let clearedKeychain = deleteActiveKeychainItemOnly()
+        _ = clearAppStorageEmail()
+        return clearedKeychain
     }
 
     public func readVaultSession(profileId: String) -> Data? {
@@ -628,6 +697,11 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         Self.writeEmailToAppStorage(email, at: appStorageURL)
     }
 
+    @discardableResult
+    public func clearAppStorageEmail() -> Bool {
+        Self.clearEmailFromAppStorage(at: appStorageURL)
+    }
+
     public static func readEmailFromAppStorage(at url: URL) -> String? {
         guard let data = try? Data(contentsOf: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -669,6 +743,31 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         }
     }
 
+    @discardableResult
+    public static func clearEmailFromAppStorage(at url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return true
+        }
+        guard let data = try? Data(contentsOf: url),
+              var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        let hadPrimary = obj.removeValue(forKey: primaryAppStorageEmailKey) != nil
+        let hadLegacy = obj.removeValue(forKey: legacyAppStorageEmailKey) != nil
+        guard hadPrimary || hadLegacy else {
+            return true
+        }
+        guard let outData = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else {
+            return false
+        }
+        do {
+            try outData.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: - `/usr/bin/security` CLI Helpers
 
     public static func buildSecurityInteractiveAddCommand(
@@ -678,6 +777,29 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
     ) -> String {
         let hex = data.map { String(format: "%02x", $0) }.joined()
         return "add-generic-password -U -s \(quoteSecurityArg(service)) -a \(quoteSecurityArg(account)) -X \(hex)\n"
+    }
+
+    /// Builds an interactive `/usr/bin/security -i` command that strictly stays below macOS's
+    /// 4096-byte stdin line buffer (`fgets`) so payloads are never silently truncated.
+    public static func buildSafeSecurityInteractiveAddCommand(
+        service: String,
+        account: String,
+        data: Data,
+        maxLineBytes: Int = securityInteractiveMaxLineBytes
+    ) -> String? {
+        let hexCmd = buildSecurityInteractiveAddCommand(service: service, account: account, data: data)
+        if hexCmd.utf8.count <= maxLineBytes {
+            return hexCmd
+        }
+        // Fallback to `-w` (half the size of `-X`) for single-line printable ASCII payloads like `go-keyring-base64:...`
+        if let ascii = String(data: data, encoding: .utf8),
+           ascii.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value <= 0x7E }) {
+            let wordCmd = "add-generic-password -U -s \(quoteSecurityArg(service)) -a \(quoteSecurityArg(account)) -w \(quoteSecurityArg(ascii))\n"
+            if wordCmd.utf8.count <= maxLineBytes {
+                return wordCmd
+            }
+        }
+        return nil
     }
 
     private static func quoteSecurityArg(_ value: String) -> String {
