@@ -927,5 +927,20 @@ final class AccountSwitcherTests: XCTestCase {
             ),
             .verified(bobStatus, dummyGroups)
         )
+
+        // 9. Unified session payload adaptation (`antigravity-unified` Keychain slot)
+        let legacyInner = Data(#"{"auth_method":"consumer","id_token_email":"alice@example.com","token":{"access_token":"tok_a","refresh_token":"ref_a"},"writer_id":"w1"}"#.utf8)
+        let legacyGoKeyring = Data(("go-keyring-base64:" + legacyInner.base64EncodedString()).utf8)
+        XCTAssertFalse(MacOSAntigravityCredentialStore.payloadHasUnifiedFlag(legacyGoKeyring))
+
+        let adaptedUnified = MacOSAntigravityCredentialStore.adaptPayloadForUnifiedSession(legacyGoKeyring)
+        XCTAssertTrue(MacOSAntigravityCredentialStore.payloadHasUnifiedFlag(adaptedUnified))
+        let parsedAdapted = AntigravitySessionPayload.parse(adaptedUnified)
+        XCTAssertEqual(parsedAdapted?.email, "alice@example.com")
+        XCTAssertEqual(parsedAdapted?.hasToken, true)
+        // Idempotent when already unified
+        XCTAssertEqual(MacOSAntigravityCredentialStore.adaptPayloadForUnifiedSession(adaptedUnified), adaptedUnified)
+        XCTAssertEqual(MacOSAntigravityCredentialStore.unifiedActiveAccount, "antigravity-unified")
+        XCTAssertEqual(MacOSAntigravityCredentialStore.legacyActiveAccount, "antigravity")
     }
 }

@@ -378,20 +378,23 @@ public final class EncryptedVaultFileStore {
 }
 
 /// macOS Keychain & `app_storage.json` bridge for Antigravity account switching.
-/// Active Antigravity session (`service="gemini", account="antigravity"`) is read and written
-/// primarily via Apple's `/usr/bin/security` CLI (the same `apple-tool:` Keychain partition used by
-/// Antigravity's `go-keyring`), avoiding macOS Keychain password prompts across account logins and
-/// ad-hoc rebuilds. Vaulted backup sessions live in an AES-256-GCM vault protected by a single
-/// Keychain master key, with transparent lazy migration from legacy per-profile Keychain items.
+/// Active Antigravity sessions (`service="gemini"`, `account="antigravity-unified"` on modern
+/// Antigravity with legacy `account="antigravity"` fallback) are read and written primarily via
+/// Apple's `/usr/bin/security` CLI (the same `apple-tool:` Keychain partition used by Antigravity's
+/// `go-keyring`), avoiding macOS Keychain password prompts across account logins and ad-hoc rebuilds.
+/// Vaulted backup sessions live in an AES-256-GCM vault protected by a single Keychain master key,
+/// with transparent lazy migration from legacy per-profile Keychain items.
 public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring {
-    private static let activeService = "gemini"
-    private static let activeAccount = "antigravity"
+    public static let activeService = "gemini"
+    public static let unifiedActiveAccount = "antigravity-unified"
+    public static let legacyActiveAccount = "antigravity"
     private static let legacyVaultService = "OrbitHUD-Antigravity-Vault"
     private static let primaryAppStorageEmailKey = "agy.onboarding.lastLoginUsername"
     private static let legacyAppStorageEmailKey = "jetski.onboarding.lastLoginUsername"
     private static let securityToolPath = "/usr/bin/security"
 
     private let appStorageURL: URL
+    private let unifiedSessionSentinelURL: URL
     private let encryptedVault: EncryptedVaultFileStore
     private let lock = NSLock()
     private var keychainDenied = false
@@ -404,11 +407,19 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             .appendingPathComponent("app_storage.json")
     }
 
+    public static var defaultUnifiedSessionSentinelURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini", isDirectory: true)
+            .appendingPathComponent("antigravity-unified-session")
+    }
+
     public init(
         appStorageURL: URL = MacOSAntigravityCredentialStore.defaultAppStorageURL,
+        unifiedSessionSentinelURL: URL = MacOSAntigravityCredentialStore.defaultUnifiedSessionSentinelURL,
         encryptedVault: EncryptedVaultFileStore = EncryptedVaultFileStore()
     ) {
         self.appStorageURL = appStorageURL
+        self.unifiedSessionSentinelURL = unifiedSessionSentinelURL
         self.encryptedVault = encryptedVault
     }
 
@@ -416,6 +427,60 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         lock.lock()
         keychainDenied = false
         lock.unlock()
+    }
+
+    public static func payloadHasUnifiedFlag(_ data: Data) -> Bool {
+        guard let str = String(data: data, encoding: .utf8) else { return false }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goKeyringPrefix = "go-keyring-base64:"
+        let jsonData: Data
+        if trimmed.hasPrefix(goKeyringPrefix) {
+            let b64 = String(trimmed.dropFirst(goKeyringPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let decoded = Data(base64Encoded: b64) else { return false }
+            jsonData = decoded
+        } else if trimmed.hasPrefix("{") {
+            jsonData = data
+        } else {
+            return false
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+            return false
+        }
+        return (obj["unified"] as? Bool) == true
+    }
+
+    /// Ensures a session payload carries `"unified": true` when written to Antigravity's
+    /// modern `antigravity-unified` Keychain slot, preserving all OAuth fields and encoding.
+    public static func adaptPayloadForUnifiedSession(_ data: Data) -> Data {
+        guard let str = String(data: data, encoding: .utf8) else { return data }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goKeyringPrefix = "go-keyring-base64:"
+        if trimmed.hasPrefix(goKeyringPrefix) {
+            let b64 = String(trimmed.dropFirst(goKeyringPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let decoded = Data(base64Encoded: b64),
+                  var obj = try? JSONSerialization.jsonObject(with: decoded) as? [String: Any] else {
+                return data
+            }
+            if (obj["unified"] as? Bool) == true {
+                return data
+            }
+            obj["unified"] = true
+            guard let outJSON = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
+                return data
+            }
+            return Data((goKeyringPrefix + outJSON.base64EncodedString()).utf8)
+        }
+        if trimmed.hasPrefix("{"),
+           var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if (obj["unified"] as? Bool) == true {
+                return data
+            }
+            obj["unified"] = true
+            if let outJSON = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) {
+                return outJSON
+            }
+        }
+        return data
     }
 
     public func readActiveAntigravitySession() -> CredentialReadResult {
@@ -426,10 +491,26 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             return .denied(errSecAuthFailed)
         }
 
+        // Modern Antigravity (unified session) reads/writes `account="antigravity-unified"`.
+        // Prefer it first and transparently fall back to legacy `account="antigravity"`.
+        let unifiedRes = readActiveKeychainItem(account: Self.unifiedActiveAccount)
+        switch unifiedRes {
+        case .found:
+            return unifiedRes
+        case .denied:
+            return unifiedRes
+        case .notFound:
+            break
+        }
+
+        return readActiveKeychainItem(account: Self.legacyActiveAccount)
+    }
+
+    private func readActiveKeychainItem(account: String) -> CredentialReadResult {
         // 1. Prefer `/usr/bin/security` so we share Antigravity's `apple-tool:` ACL with zero prompts.
         if FileManager.default.isExecutableFile(atPath: Self.securityToolPath) {
             let cliRes = Self.runSecurityCLI(
-                arguments: ["find-generic-password", "-s", Self.activeService, "-a", Self.activeAccount, "-w"]
+                arguments: ["find-generic-password", "-s", Self.activeService, "-a", account, "-w"]
             )
             switch cliRes.exitCode {
             case 0:
@@ -454,7 +535,7 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.activeService,
-            kSecAttrAccount as String: Self.activeAccount,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
@@ -477,6 +558,33 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             return .notFound
         }
         return .found(data)
+    }
+
+    private func activeKeychainItemExists(account: String) -> Bool {
+        if FileManager.default.isExecutableFile(atPath: Self.securityToolPath) {
+            let cliRes = Self.runSecurityCLI(
+                arguments: ["find-generic-password", "-s", Self.activeService, "-a", account]
+            )
+            return cliRes.exitCode == 0
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.activeService,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func shouldWriteUnifiedSlot(for data: Data) -> Bool {
+        if FileManager.default.fileExists(atPath: unifiedSessionSentinelURL.path) {
+            return true
+        }
+        if Self.payloadHasUnifiedFlag(data) {
+            return true
+        }
+        return activeKeychainItemExists(account: Self.unifiedActiveAccount)
     }
 
     public static let securityInteractiveMaxLineBytes = 3800
@@ -504,12 +612,27 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         }
         clearKeychainDenial()
 
+        if shouldWriteUnifiedSlot(for: data) {
+            let unifiedData = Self.adaptPayloadForUnifiedSession(data)
+            let unifiedResult = writeActiveKeychainItem(unifiedData, account: Self.unifiedActiveAccount)
+            if case .failure = unifiedResult {
+                return unifiedResult
+            }
+            // Keep legacy slot synchronized as well so Antigravity IDE / older tools never disagree
+            _ = writeActiveKeychainItem(data, account: Self.legacyActiveAccount)
+            return .success(())
+        }
+
+        return writeActiveKeychainItem(data, account: Self.legacyActiveAccount)
+    }
+
+    private func writeActiveKeychainItem(_ data: Data, account: String) -> Result<Void, AntigravityAccountError> {
         // 1. Prefer `/usr/bin/security -i` so the secret never appears in `argv` (`ps`)
         //    and the item preserves/receives the `apple-tool:` ACL expected by Antigravity.
         if FileManager.default.isExecutableFile(atPath: Self.securityToolPath),
            let cmd = Self.buildSafeSecurityInteractiveAddCommand(
                service: Self.activeService,
-               account: Self.activeAccount,
+               account: account,
                data: data
            ) {
             var cliRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
@@ -523,7 +646,7 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             // If an existing item had an incompatible ACL (e.g. from an earlier SecItemAdd),
             // delete it and recreate via `/usr/bin/security -i` so Antigravity's go-keyring can read it.
             if cliRes.exitCode != 0 {
-                _ = deleteActiveKeychainItemOnly()
+                _ = deleteActiveKeychainItemOnly(account: account)
                 cliRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
                 if cliRes.exitCode == 128 {
                     lock.lock()
@@ -534,15 +657,21 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             }
 
             if cliRes.exitCode == 0 {
-                let verifyRes = Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
+                let verifyRes = Self.verifySessionBytesMatch(
+                    expected: data,
+                    readResult: readActiveKeychainItem(account: account)
+                )
                 if case .success = verifyRes {
                     return .success(())
                 }
                 // One clean delete + recreate retry if a stale/duplicate entry shadowed the update
-                _ = deleteActiveKeychainItemOnly()
+                _ = deleteActiveKeychainItemOnly(account: account)
                 let retryRes = Self.runSecurityCLI(arguments: ["-i"], stdinText: cmd)
                 if retryRes.exitCode == 0 {
-                    return Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
+                    return Self.verifySessionBytesMatch(
+                        expected: data,
+                        readResult: readActiveKeychainItem(account: account)
+                    )
                 }
                 return verifyRes
             }
@@ -553,7 +682,7 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
         let matchQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.activeService,
-            kSecAttrAccount as String: Self.activeAccount
+            kSecAttrAccount as String: account
         ]
         let attributesToUpdate: [String: Any] = [
             kSecValueData as String: data
@@ -561,7 +690,10 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
 
         let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
         if updateStatus == errSecSuccess {
-            return Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
+            return Self.verifySessionBytesMatch(
+                expected: data,
+                readResult: readActiveKeychainItem(account: account)
+            )
         }
         if updateStatus == errSecAuthFailed || updateStatus == errSecUserCanceled || updateStatus == errSecInteractionNotAllowed {
             lock.lock()
@@ -574,13 +706,16 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
             let addQuery: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: Self.activeService,
-                kSecAttrAccount as String: Self.activeAccount,
+                kSecAttrAccount as String: account,
                 kSecValueData as String: data,
                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
             ]
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus == errSecSuccess {
-                return Self.verifySessionBytesMatch(expected: data, readResult: readActiveAntigravitySession())
+                return Self.verifySessionBytesMatch(
+                    expected: data,
+                    readResult: readActiveKeychainItem(account: account)
+                )
             }
             return .failure(.writeFailed("SecItemAdd returned \(addStatus)"))
         }
@@ -589,18 +724,18 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
     }
 
     @discardableResult
-    private func deleteActiveKeychainItemOnly() -> Bool {
+    private func deleteActiveKeychainItemOnly(account: String) -> Bool {
         var deletedViaCLI = false
         if FileManager.default.isExecutableFile(atPath: Self.securityToolPath) {
             let cliRes = Self.runSecurityCLI(
-                arguments: ["delete-generic-password", "-s", Self.activeService, "-a", Self.activeAccount]
+                arguments: ["delete-generic-password", "-s", Self.activeService, "-a", account]
             )
             deletedViaCLI = (cliRes.exitCode == 0 || cliRes.exitCode == 44)
         }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.activeService,
-            kSecAttrAccount as String: Self.activeAccount
+            kSecAttrAccount as String: account
         ]
         let status = SecItemDelete(query as CFDictionary)
         return deletedViaCLI || status == errSecSuccess || status == errSecItemNotFound
@@ -608,12 +743,13 @@ public final class MacOSAntigravityCredentialStore: AntigravityCredentialStoring
 
     @discardableResult
     public func clearActiveAntigravitySession() -> Bool {
-        // Deletes ONLY the local macOS Keychain item and app_storage lastLoginUsername
-        // without calling server-side AuthLogout, keeping previously backed-up OAuth
-        // refresh tokens valid on Google's servers.
-        let clearedKeychain = deleteActiveKeychainItemOnly()
+        // Deletes ONLY the local macOS Keychain items (`antigravity-unified` and legacy `antigravity`)
+        // and app_storage lastLoginUsername without calling server-side AuthLogout,
+        // keeping previously backed-up OAuth refresh tokens valid on Google's servers.
+        let clearedUnified = deleteActiveKeychainItemOnly(account: Self.unifiedActiveAccount)
+        let clearedLegacy = deleteActiveKeychainItemOnly(account: Self.legacyActiveAccount)
         _ = clearAppStorageEmail()
-        return clearedKeychain
+        return clearedUnified && clearedLegacy
     }
 
     public func readVaultSession(profileId: String) -> Data? {

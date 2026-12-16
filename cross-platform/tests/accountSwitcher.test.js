@@ -13,9 +13,14 @@ const {
   formatAccountUnits,
 } = require("../src/accounts/accountVault");
 const {
+  UNIFIED_ACCOUNT,
+  LEGACY_ACCOUNT,
+  WIN_TARGETS,
   APP_STORAGE_PRIMARY_EMAIL_KEY,
   APP_STORAGE_LEGACY_EMAIL_KEY,
   parseSessionPayload,
+  payloadHasUnifiedFlag,
+  adaptPayloadForUnifiedSession,
   decodeWinCredBlob,
   decodeDarwinSecurityPasswordOutput,
   buildDarwinSecurityInteractiveAddCommand,
@@ -669,6 +674,25 @@ testAlertAndBurnRateGroupReset();
       lsProcs.map((p) => p.pid),
       [39897, 41002]
     );
+
+    // 7. Unified session adaptation (`antigravity-unified` slot)
+    assert.strictEqual(UNIFIED_ACCOUNT, "antigravity-unified");
+    assert.strictEqual(LEGACY_ACCOUNT, "antigravity");
+    assert.ok(WIN_TARGETS.includes("gemini:antigravity-unified"));
+    assert.strictEqual(payloadHasUnifiedFlag(credA), false);
+    const adaptedUnified = adaptPayloadForUnifiedSession(credA);
+    assert.strictEqual(payloadHasUnifiedFlag(adaptedUnified), true);
+    const parsedUnified = parseSessionPayload(adaptedUnified);
+    assert.strictEqual(parsedUnified.email, "alice@example.com");
+    assert.strictEqual(parsedUnified.hasToken, true);
+    assert.strictEqual(adaptPayloadForUnifiedSession(adaptedUnified), adaptedUnified);
+
+    const unifiedDarwinCmd = buildDarwinSecurityInteractiveAddCommand(
+      adaptedUnified,
+      3800,
+      UNIFIED_ACCOUNT
+    );
+    assert.ok(unifiedDarwinCmd && unifiedDarwinCmd.includes('-a "antigravity-unified"'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
