@@ -65,7 +65,7 @@ function listRunningAntigravityProcesses(platform = process.platform) {
   if (platform === "win32") {
     try {
       const psScript = `
-$procs = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
+$procs = Get-Process -Name 'Antigravity','Antigravity IDE' -ErrorAction SilentlyContinue
 foreach ($p in $procs) {
   $exe = ''
   try { $exe = $p.Path } catch {}
@@ -149,7 +149,12 @@ foreach ($p in $procs) {
 
         const baseComm = path.basename(comm).toLowerCase();
         const firstArgBase = path.basename((args.split(/\s+/)[0] || "")).toLowerCase();
-        if (baseComm === "antigravity" || firstArgBase === "antigravity") {
+        if (
+          baseComm === "antigravity" ||
+          baseComm === "antigravity-ide" ||
+          firstArgBase === "antigravity" ||
+          firstArgBase === "antigravity-ide"
+        ) {
           let exePath = null;
           try {
             const procExe = fs.readlinkSync(`/proc/${pid}/exe`);
@@ -283,7 +288,7 @@ function requestGracefulQuit(procs, platform = process.platform) {
     // Request graceful window close first (no /F force flag so unsaved files prompt safely)
     try {
       const psScript = `
-$procs = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
+$procs = Get-Process -Name 'Antigravity','Antigravity IDE' -ErrorAction SilentlyContinue
 foreach ($p in $procs) {
   try { [void]$p.CloseMainWindow() } catch {}
 }

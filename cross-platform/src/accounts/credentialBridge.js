@@ -584,6 +584,19 @@ function writeDarwinAccount(payloadStr, account, skipVerify = false) {
   return true;
 }
 
+function parseWinWriteOutput(rawOut) {
+  const lines = String(rawOut || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1] || "";
+  const [okPart = "", unifiedPart = ""] = last.split("|");
+  return {
+    ok: okPart.trim().toLowerCase() === "true",
+    wroteUnified: unifiedPart.trim().toLowerCase() === "true",
+  };
+}
+
 function writeActiveCredential(rawJsonString, options = {}) {
   const platform = options.platform || process.platform;
   const skipVerify = Boolean(options.skipVerify);
@@ -597,9 +610,7 @@ function writeActiveCredential(rawJsonString, options = {}) {
   }
 
   const useUnified = shouldWriteUnifiedSlot(payloadStr, options);
-  const unifiedPayloadStr = useUnified
-    ? adaptPayloadForUnifiedSession(payloadStr)
-    : payloadStr;
+  const unifiedPayloadStr = adaptPayloadForUnifiedSession(payloadStr);
 
   if (platform === "win32") {
     const b64Legacy = Buffer.from(payloadStr, "utf8").toString("base64");
@@ -609,7 +620,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 ${WIN_CRED_CSHARP}
 "@
-$writeUnified = '${useUnified ? "1" : "0"}' -eq '1' -or [OrbitWinCred]::Exists('${WIN_UNIFIED_TARGET}') -or [OrbitWinCred]::Exists('${WIN_UNIFIED_LEGACY_TARGET}')
+$writeUnified = ('${useUnified ? "1" : "0"}' -eq '1') -or [OrbitWinCred]::Exists('${WIN_UNIFIED_TARGET}') -or [OrbitWinCred]::Exists('${WIN_UNIFIED_LEGACY_TARGET}')
 $ok = $true
 if ($writeUnified) {
   $ok = [OrbitWinCred]::WriteB64('${WIN_UNIFIED_TARGET}', '${UNIFIED_ACCOUNT}', $env:ORBIT_CRED_UNIFIED_B64)
@@ -623,7 +634,7 @@ if ($writeUnified) {
 if ([OrbitWinCred]::Exists('${WIN_LEGACY_TARGET}')) {
   [void][OrbitWinCred]::WriteB64('${WIN_LEGACY_TARGET}', '${LEGACY_ACCOUNT}', $env:ORBIT_CRED_B64)
 }
-Write-Output $ok
+Write-Output ("{0}|{1}" -f $ok, $writeUnified)
 `.trim();
     const out = execFileSync(
       "powershell.exe",
@@ -639,11 +650,12 @@ Write-Output $ok
         },
       }
     ).trim();
-    if (!out.toLowerCase().includes("true")) {
+    const parsedOut = parseWinWriteOutput(out);
+    if (!parsedOut.ok) {
       throw new Error("Windows Credential Manager rejected credential write.");
     }
     if (!skipVerify) {
-      const expected = useUnified ? unifiedPayloadStr : payloadStr;
+      const expected = parsedOut.wroteUnified ? unifiedPayloadStr : payloadStr;
       const check = verifyWrittenCredential(expected, readActiveCredential({ platform }));
       if (!check.ok) throw new Error(check.reason);
     }
@@ -812,6 +824,7 @@ module.exports = {
   decodeWinCredBlob,
   decodeDarwinSecurityPasswordOutput,
   buildDarwinSecurityInteractiveAddCommand,
+  parseWinWriteOutput,
   verifyWrittenCredential,
   readActiveCredential,
   writeActiveCredential,

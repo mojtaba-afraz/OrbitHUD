@@ -24,6 +24,7 @@ const {
   decodeWinCredBlob,
   decodeDarwinSecurityPasswordOutput,
   buildDarwinSecurityInteractiveAddCommand,
+  parseWinWriteOutput,
   verifyWrittenCredential,
   readAppStorageEmail,
   writeAppStorageEmail,
@@ -693,6 +694,12 @@ testAlertAndBurnRateGroupReset();
       UNIFIED_ACCOUNT
     );
     assert.ok(unifiedDarwinCmd && unifiedDarwinCmd.includes('-a "antigravity-unified"'));
+
+    // 8. Windows write output parser preserves both ok and wroteUnified flags
+    assert.deepStrictEqual(parseWinWriteOutput("True|True"), { ok: true, wroteUnified: true });
+    assert.deepStrictEqual(parseWinWriteOutput("True|False"), { ok: true, wroteUnified: false });
+    assert.deepStrictEqual(parseWinWriteOutput("False|True"), { ok: false, wroteUnified: true });
+    assert.deepStrictEqual(parseWinWriteOutput(""), { ok: false, wroteUnified: false });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
